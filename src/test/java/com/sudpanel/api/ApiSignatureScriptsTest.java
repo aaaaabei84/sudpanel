@@ -163,6 +163,10 @@ class ApiSignatureScriptsTest {
         var reopened=new ApiRepository(new JdbcTemplate(new DriverManagerDataSource("jdbc:sqlite:"+temp.resolve("api.db"))));
         var restarted=new ApiRunner(reopened,new CodeDictionary(reopened),"");Thread.sleep(100);assertThat(wires).hasSize(1);
         var replay=restarted.replay(batch.id(),"ORIGINAL","FICTIONAL_REPLAY",false);waitBatch(restarted,replay.id());
+        assertThat(reopened.getBatch(replay.id()).passCount())
+                .as("重放结果: %s", reopened.listExecsByBatch(replay.id()).stream()
+                        .map(execution -> execution.verdict()+": "+execution.reason()).toList())
+                .isEqualTo(1);
         assertThat(wires).hasSize(2);assertThat(reopened.getBatch(replay.id()).passCount()).isEqualTo(1);
     }
     private void waitBatch(ApiRunner running,long id) throws Exception {

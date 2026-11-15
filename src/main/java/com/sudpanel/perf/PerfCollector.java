@@ -81,7 +81,7 @@ public class PerfCollector {
         public Sample withQuality(Quality q){return new Sample(tsMillis,pssKb,rssKb,cpuPercent,threadCount,wsThreadCount,netConnections,cpuCores,javaHeapKb,nativeHeapKb,graphicsKb,codeKb,privateOtherKb,systemKb,q);}
 
         // tsMillis=采样时刻（毫秒时间戳）；pssKb=PSS（kB）；rssKb=RSS（kB）；
-        // cpuPercent=CPU 占用率（%，top 单核口径）；cpuCores=在线核数（/sys/devices/system/cpu/online，
+        // cpuPercent=CPU 占用率（%，top 两帧 -n 2 -d 0.3 后的当前窗口值，单核口径）；cpuCores=在线核数（/sys/devices/system/cpu/online，
         // 2026-10-03 新增，v1.5 #21：单核值 ÷ 核数 = 整机口径，分母必须跟采样点走）；
         // threadCount=进程总线程数；wsThreadCount=WebSocket 线程数；
         // netConnections=该 app uid 的 ESTABLISHED TCP 连接数（/proc/net/tcp 网络层证据，方案 C）；
@@ -118,7 +118,7 @@ public class PerfCollector {
     public Sample sample(String serial,int pid,long timeoutSeconds){
         if(pid<1)throw new IllegalArgumentException("无效进程号");
         String prefix="sp_section(){ echo __SP_BEGIN_$1; sp_name=$1; shift; \"$@\" 2>&1; sp_rc=$?; echo __SP_END_${sp_name}_$sp_rc; }; ";
-        String cmd=prefix+"sp_section processStart cat /proc/"+pid+"/stat; sp_section meminfo dumpsys meminfo "+pid+"; sp_section status cat /proc/"+pid+"/status; sp_section top top -b -n 1; sp_section threads sh -c 'cat /proc/"+pid+"/task/*/comm'; sp_section cores cat /sys/devices/system/cpu/online; sp_section tcp sh -c 'cat /proc/net/tcp /proc/net/tcp6'; sp_section process cat /proc/"+pid+"/stat";
+        String cmd=prefix+"sp_section processStart cat /proc/"+pid+"/stat; sp_section meminfo dumpsys meminfo "+pid+"; sp_section status cat /proc/"+pid+"/status; sp_section top top -b -n 2 -d 0.3; sp_section threads sh -c 'cat /proc/"+pid+"/task/*/comm'; sp_section cores cat /sys/devices/system/cpu/online; sp_section tcp sh -c 'cat /proc/net/tcp /proc/net/tcp6'; sp_section process cat /proc/"+pid+"/stat";
         long begin=System.nanoTime();
         try{var result=adb.shell(serial,cmd,Math.max(1,Math.min(20,timeoutSeconds)));return parseFramed(System.currentTimeMillis(),result.out(),pid,(System.nanoTime()-begin)/1000000,result.ok());}
         catch(Exception failure){return missing(pid,"采样命令失败或超时",(System.nanoTime()-begin)/1000000);}
@@ -144,7 +144,13 @@ public class PerfCollector {
         if(!"OK".equals(sources.get("tcp").status())||!data.get("status").contains("Uid:"))net=null;
         sources.put("pss",new Source(parsed.pssKb()==null?"MISSING":"OK","MEMINFO",parsed.pssKb()==null?"PSS字段未知":null));
         sources.put("rss",new Source(parsed.rssKb()==null?"MISSING":"OK",MEMINFO_RSS.matcher(data.get("meminfo")).find()?"MEMINFO_TOTAL_RSS":"PROC_STATUS_VM_RSS",parsed.rssKb()==null?"RSS字段未知":null));
-        sources.put("cpu",new Source(parsed.cpuPercent()==null?"MISSING":"OK","TOP_ONE_CORE",parsed.cpuPercent()==null?"CPU字段未知":null));
+        // top 单帧给的是「进程自启动以来的平均」——实测：第一帧非零进程仅 9 个、第二帧 25 个，
+          // 27 个进程两帧全部不同（有高估也有低估）。只有两帧才是当前窗口的值。
+          // 拿不到两帧时（个别 ROM 不支持 -d 小数、或第二帧未输出）口径会退化成平均值，必须显式标出来。
+          long topFrames=top.lines().filter(line->line.trim().startsWith(pid+" ")).count();
+          sources.put("cpu",new Source(parsed.cpuPercent()==null?"MISSING":"OK",
+                  topFrames>=2?"TOP_TWO_FRAME":"TOP_ONE_FRAME_FALLBACK",
+                  parsed.cpuPercent()==null?"CPU字段未知":topFrames>=2?null:"只取到一帧，CPU 为自启动以来平均值"));
         sources.put("ws",new Source(ws==null?"MISSING":"OK","PROC_TASK_COMM",ws==null?"完整线程计数依据不足":null));
         sources.put("net",new Source(net==null?"MISSING":"OK","PROC_NET_TCP_UID",net==null?"连接表或UID未知":null));
         Long ticks=null;String stat=data.get("process");try{int end=stat.lastIndexOf(')');if(end>0){String[] fields=stat.substring(end+1).trim().split("\\s+");if(fields.length>19)ticks=Long.valueOf(fields[19]);}}catch(Exception ignored){}

@@ -1,28 +1,27 @@
+import { KeywordTable } from '@/components/logcat/keyword-table'
 import { useLogFilter } from '@/hooks/use-log-filter'
 import type { AdvancedLogFilter } from '@/lib/advanced-log-filter'
 import { logExportText, downloadLogExport, downloadLogMetadata } from '@/lib/log-export'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type WheelEvent } from 'react'
-import { ChevronDown, Eraser, Pause, Play, RefreshCw, Trash2, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Eraser, Pause, Play, RefreshCw, X } from 'lucide-react'
 import { toast } from 'sonner'
 import type { LogcatKeyword } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Separator } from '@/components/ui/separator'
 import { LogViewer } from '@/components/log-highlight'
 import { KEYWORD_HIT_CLASS, LOG_LEVELS, filterLogIndexes } from '@/lib/log-line'
 import {
   EMPTY_LOG_BUFFER,
   browseStart,
   lineWindowStart,
-  mergeBuffer,
+  mergeBuffer, shouldClearBufferOnDeviceChange,
   shouldTouchBuffer,
   windowLineOffset,
   type LogBuffer,
 } from '@/lib/log-buffer'
 import { REENGAGE_TOLERANCE_PX, isNearBottom } from '@/lib/sticky-scroll'
-import { OVERLAY_MAX_PX, availableBelow, clippingBottoms, overlayMaxHeight } from '@/lib/overlay-space'
 import {
   USER_SCROLL_CONFIRM_FRAMES,
   USER_SCROLL_MIN_EPS_PX,
@@ -36,6 +35,7 @@ import {
 import { api } from '@/lib/api'
 import { useDevices } from '@/lib/device-context'
 import { cn } from '@/lib/utils'
+import { NativeSelect } from '@/components/ui/native-select'
 
 /**
  * 上报查询（2026-10-06，需求 #60）—— 把 Android Studio 里「实时看手机上报日志」搬进面板。
@@ -122,6 +122,8 @@ const BROWSE_PAGE = 3000
  */
 const DEFAULT_LEVELS = new Set<string>(LOG_LEVELS)
 
+import { LogcatAction } from '@/components/logcat-action'
+
 export function LogcatPage({ active = true }: { active?: boolean }) {
   const { selected, devices } = useDevices()
   const [listening, setListening] = useState(false)
@@ -154,29 +156,12 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
   const activeRef = useRef(active)
   const wasActiveRef = useRef(false)
 
-  /*
-   * 过滤关键字库（2026-10-06，需求 #66）。
-   *   - saved：已保存的关键字（关键字本体 + 注释），来自后端；
-   *   - pickerOpen：下拉是否展开；
-   *   - noteDraft：「保存当前输入的关键字」时那句注释的草稿。
-   */
   const [saved, setSaved] = useState<LogcatKeyword[]>([])
+  const savedLoadGeneration = useRef(0)
+  const updateSaved = useCallback((rows: LogcatKeyword[]) => { ++savedLoadGeneration.current; setSaved(rows) }, [])
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [noteDraft, setNoteDraft] = useState('')
-  /*
-   * 面板的高度上限（像素），展开时按**真实可用空间**算出来（2026-10-07，需求 #67）。
-   *
-   * 为什么不写死一个 max-h：窗口一矮，写死的值照样把面板顶出视口 ——
-   * 这条结论 v1.6.6（#52）已经吃过一次，见 `lib/overlay-space.ts` 的模块注释。
-   * `null` 表示「还没量到」，此时不设内联高度，退回组件自身的自然高度。
-   */
-  const [menuMaxH, setMenuMaxH] = useState<number | null>(null)
-  /*
-   * 下拉的外层容器（把「输入框 + 下拉按钮 + 面板」整个包起来）。
-   * 点击外部收起时要比对的是**它**而不是面板本身 —— 只比对面板的话，点那个按钮会先被
-   * 判定成「点在外面」而收起，紧接着按钮自己的 onClick 又把它打开，看着像点不动。
-   */
-  const pickerRef = useRef<HTMLDivElement | null>(null)
+  const [keywordMode, setKeywordMode] = useState<'manage' | 'select'>('select')
+
 
   // 锚点与「是否正在取文」放 ref：它们只服务于轮询本身，变化不该触发重渲染
   const anchorRef = useRef<string | null>(null)
@@ -185,6 +170,9 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
   const lastPollAtRef = useRef(0)
   // 设备在轮询过程中被换掉时，用这个标记让在途的响应作废，避免把 A 机的日志贴到 B 机名下
   const serialRef = useRef<string | null>(null)
+  const deviceEpoch = useRef(0)
+  /** 上一次**非空**的设备号：用于区分「真换机」与「设备短暂不可见」。 */
+  const lastSerialRef = useRef<string | null>(null)
   /** 本轮监听里「首次拿到内容时直接贴底」有没有做过（理由见 setBuf 后面的那段注释）。 */
   const jumpedRef = useRef(false)
 
@@ -205,14 +193,23 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
   /** 取一次增量。返回 false 表示应当停止轮询（设备不在了）。 */
   const pollOnce = useCallback(async (): Promise<boolean> => {
     const s = serialRef.current
+    const epoch = deviceEpoch.current
     if (!s || busyRef.current) {
       return true
     }
     busyRef.current = true
     try {
+      /*
+       * 首轮要全量 dump（设备端读环形缓冲，实测 3~4 秒）——这段时间界面什么都不会变，
+       * 看起来像卡死。先给一句「正在读取」的提示，把它变成「在等一件明确的事」。
+       * 只对首轮提示：后续增量只有几百毫秒，再闪提示反而吵。
+       */
+      if (anchorRef.current == null) {
+        setHint('正在读取设备历史日志，首次约需几秒…')
+      }
       const r = await api.logcatTail(s, anchorRef.current)
       // 在途期间设备被换掉：这一份结果已经不属于当前设备，直接丢掉
-      if (serialRef.current !== s) {
+      if (serialRef.current !== s || deviceEpoch.current !== epoch) {
         return true
       }
       if (r.deviceOffline) {
@@ -241,6 +238,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
       }
       return true
     } catch (e) {
+      if (serialRef.current !== s || deviceEpoch.current !== epoch) return true
       setHint(e instanceof Error ? e.message : String(e))
       return false
     } finally {
@@ -299,10 +297,23 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
     }
   }, [listening, serial, pollOnce])
 
-  // 切设备：清掉上一台的缓冲与锚点，别把两台机的日志混在一起
+  /*
+   * 切设备：清掉上一台的缓冲与锚点，别把两台机的日志混在一起。
+   *
+   * 但**只在真的换了一台设备时清**（2026-10-19 修复「莫名其妙自动清空」）：
+   * 设备列表刷新失败时选中设备会被清空（`X → undefined`），设备一忙/一抖就会
+   * `X → 空 → X` 抖一次。旧实现对每次变化都清缓冲，于是攒了几千行会忽然归零。
+   * 判断收进 lib 的纯函数里，好压住三种情形：真换机、短暂丢失、首次选择。
+   */
   useEffect(() => {
+    deviceEpoch.current++
     serialRef.current = serial
-    clearBuffer()
+    if (shouldClearBufferOnDeviceChange(lastSerialRef.current, serial)) {
+      clearBuffer()
+    }
+    if (serial) {
+      lastSerialRef.current = serial
+    }
     setHint('')
   }, [serial, clearBuffer])
 
@@ -316,10 +327,11 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
    */
   useEffect(() => {
     let alive = true
+    const generation = ++savedLoadGeneration.current
     void api
       .logcatKeywords()
       .then((items) => {
-        if (alive) {
+        if (alive && generation === savedLoadGeneration.current) {
           setSaved(items)
         }
       })
@@ -330,61 +342,6 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
       alive = false
     }
   }, [])
-
-  /** 下拉展开时，点面板之外或按 Esc 收起。 */
-  useEffect(() => {
-    if (!active || !pickerOpen) {
-      return
-    }
-    const onDown = (e: MouseEvent) => {
-      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
-        setPickerOpen(false)
-      }
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setPickerOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [active, pickerOpen])
-
-  /*
-   * 面板展开时量一次「下面还剩多少地方」，把结果作为面板的高度上限（2026-10-07，需求 #67）。
-   *
-   * <p>量的时机必须是**布局阶段**（`useLayoutEffect`）：放到 `useEffect` 里会在浏览器
-   * 已经画完一帧之后才补上高度，长列表那一下能看到面板先顶出去再收回来。
-   *
-   * <p>锚点是包裹「输入框 + 下拉按钮」的外层容器，不是输入框自己 ——
-   * 面板贴的是这一层的底边（`top-full`），量错了会差出一行的高度。
-   *
-   * <p>收起时**不**把量到的值清掉：面板只在展开时渲染，而这里在**绘制前**就会写入新值，
-   * 所以上一次的旧值永远没有机会被画出来（清它只会多一次渲染）。
-   */
-  useLayoutEffect(() => {
-    if (!active || !pickerOpen) {
-      return
-    }
-    const el = pickerRef.current
-    if (!el) {
-      return
-    }
-    const measure = () => {
-      const avail = availableBelow(el.getBoundingClientRect().bottom, clippingBottoms(el))
-      setMenuMaxH(Number.isFinite(avail) ? overlayMaxHeight(avail) : OVERLAY_MAX_PX)
-    }
-    measure()
-    // 窗口变矮时可用空间跟着变，得重量；面板贴在控制卡上，页面本身不滚，所以不必监听滚动。
-    window.addEventListener('resize', measure)
-    return () => {
-      window.removeEventListener('resize', measure)
-    }
-  }, [active, pickerOpen])
 
   // 日志区的滚动容器（不是页面）：跟随、「翻上去就停住」都作用在它身上。
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -728,54 +685,6 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
     })
   }
 
-  /*
-   * 过滤关键字库的三个动作（2026-10-06，需求 #66）。
-   */
-  /**
-   * 保存当前输入框里的关键字。
-   *
-   * <p>关键字本体取**输入框里现在的内容**（而不是另开一个输入框重敲）——
-   * 「一边看日志一边发现这个词有用，顺手存下来」是最常见的用法，那条路径要最短。
-   *
-   * <p>这里**不做去重判断**：同一个关键字再存一次在后端是「更新注释」（唯一索引 + upsert），
-   * 前端要去重就得先有一份完整列表，而那份列表在多个窗口同时开着时随时可能是旧的。
-   */
-  const saveKeyword = useCallback(async () => {
-    const kw = keyword.trim()
-    if (!kw) {
-      toast.error('先在上面填一个关键字')
-      return
-    }
-    try {
-      const r = await api.logcatKeywordSave(kw, noteDraft)
-      if (!r.ok) {
-        toast.error(r.message || '保存失败')
-        return
-      }
-      setSaved(r.items)
-      setNoteDraft('')
-      toast.success(`已保存关键字「${kw}」`)
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
-    }
-  }, [keyword, noteDraft])
-
-  /** 删掉一条保存过的关键字。 */
-  const removeKeyword = useCallback(async (item: LogcatKeyword) => {
-    try {
-      const r = await api.logcatKeywordDelete(item.id)
-      setSaved(r.items)
-      if (!r.ok) {
-        // 「删两次」（连点、或另一个窗口已经删过）不是错误，一句话就够，不该弹红
-        toast(r.message || '这条已经不在了')
-      } else {
-        toast.success(`已删除「${item.keyword}」`)
-      }
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
-    }
-  }, [])
-
   // 回到跟随后重置浏览窗口：下次再往上翻从「最后一页」开始，而不是停在旧位置
   useEffect(() => {
     if (follow) {
@@ -797,8 +706,10 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
       toast.error('先在左侧选一台设备')
       return
     }
+    const epoch = deviceEpoch.current
     try {
       const r = await api.logcatClear(serial)
+      if (epoch !== deviceEpoch.current || serial !== serialRef.current) return
       if (!r.ok) {
         toast.error(r.message || '清空失败')
         return
@@ -806,6 +717,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
       clearBuffer()
       toast.success('已清空设备日志缓冲')
     } catch (e) {
+      if (epoch !== deviceEpoch.current || serial !== serialRef.current) return
       toast.error(e instanceof Error ? e.message : String(e))
     }
   }
@@ -842,6 +754,21 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
     [buf.lines.length],
   )
   const keepAll = keepOthers && !advanced
+  /*
+   * 命中导航（2026-10-19）：勾了「保留其它上报」后，在命中之间前后跳，并显示「第几个/共几个」。
+   *
+   * 游标存的是**命中行的绝对行号**，不是命中数组的下标 —— 缓冲一直在长，新命中会追加到
+   * 数组末尾，用下标记住位置会在下一批日志到达时悄悄漂到另一条上。
+   */
+  const [hitLine, setHitLine] = useState<number | null>(null)
+  const hitIndexes = useMemo(
+    () => (keepAll && keyword.trim() !== '' ? filterLogIndexes(buf.lines, keyword, [...levels]) : []),
+    [keepAll, keyword, levels, buf.lines],
+  )
+  const hitPos = useMemo(
+    () => (hitLine == null ? -1 : hitIndexes.indexOf(hitLine)),
+    [hitLine, hitIndexes],
+  )
   const shownIdx = keepAll ? allIdx : filtering.indexes
 
 
@@ -885,7 +812,30 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
     setFollow(false)
     setBrowseWant(Math.max(0, last - JUMP_CONTEXT_LINES))
     pendingJumpRef.current = last
+    setHitLine(last) // 回车定位到最后一个命中：游标跟着走，面板上的 N/M 才不会错位
     return true
+  }
+
+  /**
+   * 跳到上一个 / 下一个命中（2026-10-19）。
+   *
+   * <p>边界不环绕：到头就停（按钮同时置灰）。环绕看着聪明，实际上在几百个命中里
+   * 一按「下一个」就回到开头，人会以为跳错了。
+   *
+   * @param delta -1 = 上一个，+1 = 下一个
+   */
+  const goHit = (delta: number) => {
+    if (hitIndexes.length === 0) {
+      return
+    }
+    // 还没有游标时：点「下一个」从第一条开始，点「上一个」从最后一条开始
+    const base = hitPos >= 0 ? hitPos : delta > 0 ? -1 : hitIndexes.length
+    const next = Math.min(hitIndexes.length - 1, Math.max(0, base + delta))
+    const line = hitIndexes[next]
+    setHitLine(line)
+    setFollow(false)
+    setBrowseWant(Math.max(0, line - JUMP_CONTEXT_LINES))
+    pendingJumpRef.current = line
   }
 
   /*
@@ -910,15 +860,35 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
     pagingRef.current = true
     row.scrollIntoView({ block: 'start' })
   })
+  /*
+   * 「勾上就停跟随」必须**只在勾选状态切换时**做一次（2026-10-19 修「自动滚到底自己取消勾选」）。
+   *
+   * 这一段原来跟 `buf.lines` 一起放在依赖里：缓冲每来一批行就重跑一次，于是每轮都
+   * setFollow(false) —— 使用者重新勾上「自动滚到底」，下一批日志到达就又被取消，
+   * 表现就是勾选自己跳掉。轮询从 3.5s 提到 0.45s 之后这个抖动变得非常明显。
+   *
+   * 现在拆成两个 effect：
+   *   ① 只依赖 `keepAll`：勾上的那一刻停一次跟随；
+   *   ② 依赖缓冲：负责「停到命中处」，不准再动 follow。
+   */
+  useEffect(() => {
+    if (keepAll) {
+      setFollow(false)
+    } else {
+      parkedFor.current = null
+      setHitLine(null) // 取消勾选后命中导航消失，游标一起清掉
+    }
+  }, [keepAll])
+
+  // 关键字清空 / 变化时游标失效：等下一次定位（回车或前后跳）重新建立
+  useEffect(() => {
+    setHitLine(null)
+  }, [keyword])
+
   useEffect(() => {
     if (!keepAll) {
-      parkedFor.current = null
       return
     }
-    // 勾上就先停跟随 —— **不要求先有关键字、也不要求有命中行**（2026-10-14 使用者要求）。
-    // 使用者勾这个开关的意思是「我要停下来读」，哪怕当前一个命中都没有，
-    // 继续把视口往底部推也只会让他读不成。
-    setFollow(false)
     if (keyword.trim() === '') {
       return
     }
@@ -974,6 +944,8 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
   return (
     <div
       data-testid="logcat-page"
+      // 材质控制器监听 hidden：复显时在首帧准备玻璃，不能只切 CSS 类等待 IO 回调。
+      hidden={!active}
       aria-hidden={!active}
       className={cn('min-h-0 flex-1 flex-col gap-4 overflow-hidden', active ? 'flex' : 'hidden')}
     >
@@ -988,7 +960,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
           给卡片本身抬层，面板才真的画在日志卡之上。
           只在这一下拉展开时加，是为了不动平时悬停的观感。
       */}
-      <Card className={cn('shrink-0 overflow-visible', pickerOpen && 'relative z-30')}>
+      <Card className={'shrink-0 overflow-visible'}>
         <CardHeader className="pb-3">
           <CardTitle className="text-base">上报查询</CardTitle>
         </CardHeader>
@@ -1034,18 +1006,21 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
           </div>
 
           <div className="space-y-2">
+            <LogcatAction device={serial}/>
             <Button size="sm" variant="outline" aria-expanded={advanced} onClick={() => setAdvanced(value => !value)}>高级筛选{advanced ? ' · 已启用' : ''}</Button>
             {advanced && <div className="grid gap-2 rounded-md border p-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
               <label className="space-y-1">包含词（每行一个）<textarea aria-label="包含词" rows={2} className="w-full rounded border bg-background p-2" value={includeTerms} onChange={e => setIncludeTerms(e.target.value)} /></label>
-              <label className="space-y-1">匹配方式<select aria-label="包含词匹配方式" className="h-8 w-full rounded border bg-background px-2" value={matchMode} onChange={e => setMatchMode(e.target.value as 'AND' | 'OR')}><option value="AND">全部包含 AND</option><option value="OR">任一包含 OR</option></select></label>
+              <label className="space-y-1">匹配方式<NativeSelect aria-label="包含词匹配方式" className="h-8 w-full rounded border bg-background/70 backdrop-blur-md px-2" value={matchMode} onChange={e => setMatchMode(e.target.value as 'AND' | 'OR')}><option value="AND">全部包含 AND</option><option value="OR">任一包含 OR</option></NativeSelect></label>
               <label className="space-y-1">排除词（每行一个）<textarea aria-label="排除词" rows={2} className="w-full rounded border bg-background p-2" value={excludeTerms} onChange={e => setExcludeTerms(e.target.value)} /></label>
               <label>正则表达式<Input aria-label="日志正则表达式" className="h-8 font-mono" value={filterRegex} onChange={e => setFilterRegex(e.target.value)} /></label>
               <label>Tag（精确匹配）<Input aria-label="日志Tag" className="h-8" value={filterTag} onChange={e => setFilterTag(e.target.value)} /></label>
               <label>PID（逗号分隔）<Input aria-label="日志PID" className="h-8" value={filterPid} onChange={e => setFilterPid(e.target.value)} /></label>
               <p className="text-muted-foreground sm:col-span-2 lg:col-span-3">与下方关键字、级别同时生效。无法识别 Tag/PID 的续行保留，再按关键词和正则筛选。计算超过 2 秒自动终止。</p>
+              {/* Worker即使很快完成也不增删状态行，避免展开后控制卡再跳一次。 */}
+              <p role={filtering.error ? 'alert' : 'status'} aria-live="polite" className={cn('min-h-4 sm:col-span-2 lg:col-span-3', filtering.error ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground')}>
+                {filtering.error || (filtering.busy ? '正在筛选，采集和停止仍可使用…' : '')}
+              </p>
             </div>}
-            {advanced && filtering.busy && <p role="status" className="text-xs text-muted-foreground">正在筛选，采集和停止仍可使用…</p>}
-            {advanced && filtering.error && <p role="alert" className="text-xs text-amber-700 dark:text-amber-400">{filtering.error}</p>}
           </div>
 
           {hint && (
@@ -1055,13 +1030,13 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
           )}
 
           <div className="grid gap-3 sm:grid-cols-2">
-            {/* 外层 `relative` 是下拉的定位上下文；也把它交给 pickerRef，见上面的注释 */}
-            <div className="relative space-y-1.5" ref={pickerRef}>
+            {/* 关键字输入、选择和表格入口固定在同一行 */}
+            <div className="relative min-w-0 space-y-1.5">
               <Label htmlFor="logcat-keyword" className="text-xs">
                 关键字（子串匹配，留空 = 不过滤）
               </Label>
               <div className="flex items-center gap-1">
-                <div className="relative flex-1">
+                <div className="relative min-w-0 flex-1">
                   <Input
                     id="logcat-keyword"
                     value={keyword}
@@ -1096,125 +1071,58 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-8 shrink-0 px-2 rounded-lg border-border/80 bg-background/70 backdrop-blur-md hover:bg-background/90"
+                  className="h-8 min-w-20 shrink-0 px-4 text-sm rounded-lg border-border/80 bg-background/70 backdrop-blur-md hover:bg-background/90"
                   aria-expanded={pickerOpen}
-                  aria-haspopup="listbox"
-                  title="选择已保存的关键字 / 保存当前关键字"
+                  aria-haspopup="dialog"
+                  title="选择已保存的关键字"
                   data-testid="logcat-keyword-picker"
-                  onClick={() => setPickerOpen((v) => !v)}
+                  onClick={() => { setKeywordMode('select'); setPickerOpen(true) }}
                 >
-                  <ChevronDown className="h-3.5 w-3.5" />
+                  <span>选择</span>
                   {saved.length > 0 && (
                     <span className="ml-1 font-mono text-xs">{saved.length}</span>
                   )}
                 </Button>
+                <Button type="button" variant="outline" size="sm" className="h-8 shrink-0 px-2" data-testid="logcat-keyword-table" onClick={() => { setKeywordMode('manage'); setPickerOpen(true) }}>关键字表</Button>
+                {/* 命中导航（2026-10-19）：只在「保留其它上报」+ 有关键字时出现 */}
+                {keepAll && keyword.trim() !== '' && (
+                  <div
+                    data-testid="logcat-hit-nav"
+                    className="flex shrink-0 items-center rounded-lg border border-border/80 bg-background/70 backdrop-blur-md"
+                  >
+                    <button
+                      type="button"
+                      aria-label="上一个命中"
+                      title="上一个命中"
+                      data-testid="logcat-hit-prev"
+                      disabled={hitIndexes.length === 0 || hitPos <= 0}
+                      onClick={() => goHit(-1)}
+                      className="rounded-l-lg px-1.5 py-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent"
+                    >
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    </button>
+                    <span
+                      data-testid="logcat-hit-position"
+                      className="min-w-[3.25rem] border-x border-border/60 px-1 text-center font-mono text-[11px] text-muted-foreground"
+                    >
+                      {hitIndexes.length === 0 ? '0/0' : `${hitPos >= 0 ? hitPos + 1 : 0}/${hitIndexes.length}`}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="下一个命中"
+                      title="下一个命中"
+                      data-testid="logcat-hit-next"
+                      disabled={hitIndexes.length === 0 || hitPos >= hitIndexes.length - 1}
+                      onClick={() => goHit(1)}
+                      className="rounded-r-lg px-1.5 py-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent"
+                    >
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {pickerOpen && (
-                <div
-                  role="listbox"
-                  data-testid="logcat-keyword-menu"
-                  /* 高度上限是展开时按可用空间量出来的，见上面的 useLayoutEffect */
-                  style={menuMaxH == null ? undefined : { maxHeight: menuMaxH }}
-                  className="absolute left-0 right-0 top-full z-50 mt-1.5 flex flex-col rounded-xl border border-border/80 bg-popover/88 backdrop-blur-2xl p-1.5 shadow-2xl ring-1 ring-white/10 dark:ring-white/5"
-                >
-                  {/*
-                    列表自己有滚动，而「注释 + 保存」那一行留在滚动区**外面**。
-                    否则关键字一多，往下滚就找不到保存按钮了 —— 偏偏那是这一层唯一的出口。
-                  */}
-                  <div
-                    data-testid="logcat-keyword-list"
-                    className="min-h-0 flex-1 overflow-y-auto"
-                  >
-                    {saved.length === 0 ? (
-                      <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                        还没有保存过关键字 —— 在下面写句注释就能存下来
-                      </div>
-                    ) : (
-                      saved.map((item) => (
-                        <div
-                          key={item.id}
-                          className={cn(
-                            'group flex items-center gap-1 rounded px-1.5 py-1',
-                            item.keyword === keyword ? 'bg-primary/10' : 'hover:bg-muted',
-                          )}
-                        >
-                          <button
-                            type="button"
-                            className="min-w-0 flex-1 text-left"
-                            data-testid={`logcat-keyword-item-${item.id}`}
-                            onClick={() => {
-                              setKeyword(item.keyword)
-                              setPickerOpen(false)
-                            }}
-                          >
-                            <span className="font-mono text-xs text-foreground">{item.keyword}</span>
-                            {item.note !== '' && (
-                              // 2026-10-12 使用者要求：注释放大一点、加粗蓝色、与关键字之间加冒号。
-                              // 蓝色是「注释」这一身份的视觉标签 —— 与关键字（等宽深色）区分开，
-                              // 扫列表时先看到关键字、需要时再看注释。
-                              <span className="ml-1 text-[13px] font-semibold text-blue-600 dark:text-blue-400">
-                                ：{item.note}
-                              </span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`删除 ${item.keyword}`}
-                            title="删除"
-                            data-testid={`logcat-keyword-del-${item.id}`}
-                            onClick={() => void removeKeyword(item)}
-                            className="shrink-0 rounded p-0.5 text-muted-foreground opacity-0 hover:bg-background hover:text-destructive group-hover:opacity-100"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
 
-                  <Separator className="my-1 shrink-0" />
-
-                  {/* 保存「输入框里现在这个关键字」。刻意不给关键字本体单独一个输入框：
-                      它已经在上面了，再放一个就会出现「两个地方都能改、以哪个为准」的问题。 */}
-                  <div className="shrink-0 space-y-1 p-1">
-                    <div className="flex items-center gap-1">
-                      <Input
-                        value={noteDraft}
-                        onChange={(e) => setNoteDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            void saveKeyword()
-                          }
-                        }}
-                        placeholder="给这个关键字写句注释（可空）"
-                        data-testid="logcat-keyword-note"
-                        className="h-7 text-xs"
-                      />
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="h-7 shrink-0 px-2 text-xs"
-                        disabled={keyword.trim() === ''}
-                        data-testid="logcat-keyword-save"
-                        onClick={() => void saveKeyword()}
-                      >
-                        保存
-                      </Button>
-                    </div>
-                    <div className="px-0.5 text-xs text-muted-foreground">
-                      {keyword.trim() === '' ? (
-                        '输入框为空 —— 先在上面填一个关键字'
-                      ) : (
-                        <>
-                          将保存：
-                          <span className="font-mono text-foreground">{keyword.trim()}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">级别</Label>
@@ -1222,40 +1130,42 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
                 {LOG_LEVELS.map((lv) => (
                   <button
                     key={lv}
+                    data-log-level={lv}
+                    title={`${lv}：${levels.has(lv) ? '已选' : '未选'}`}
                     type="button"
                     aria-pressed={levels.has(lv)}
                     onClick={() => toggleLevel(lv)}
                     className={cn(
-                      'h-7 w-8 rounded border font-mono text-xs transition-colors',
+                      'inline-flex h-8 w-11 items-center justify-center gap-1 rounded-lg border font-mono text-xs transition-colors',
                       levels.has(lv)
                         ? 'border-primary bg-primary/10 text-foreground'
                         : 'border-border text-muted-foreground hover:bg-muted',
                     )}
                   >
-                    {lv}
+                    <span aria-hidden="true" data-slot="selection-indicator" className="inline-flex size-3.5 items-center justify-center">{levels.has(lv) ? <Check className="size-3" strokeWidth={3} /> : <span className="size-2 rounded-full border border-current opacity-50" />}</span>{lv}
                   </button>
                 ))}
                 <span className="ml-1 text-xs text-muted-foreground">
-                  （不勾任何一级 = 全部显示）
+                  {levels.size ? `已选 ${levels.size}/${LOG_LEVELS.length} 级别` : '未勾选，显示全部级别'}
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <div className="flex min-w-0 items-center gap-3 overflow-x-auto whitespace-nowrap text-xs text-muted-foreground [&>*]:shrink-0" data-testid="logcat-toolbar">
             {/*
               统计行固定宽度（2026-10-14 需求 #90）。
               原来勾上「保留其它上报」会把「筛后 N 行」整段撤掉，右侧那排按钮跟着左移 ——
               点一下按钮就换位置，用起来很难受。现在：
                 · 这一段**始终在**，勾了就置灰、数字显示成 `*`（不代表没筛，而是「筛了但全留着」）；
-                · 数字放进固定 4 字符宽的格子（`w-[4ch]`），1 位 / 2 位 / 3 位数都不会推动后面的按钮。
+                · 两组数字都预留9位等宽格；工具条不折行，窄屏可横向滚动，数字变化不推动后面的按钮。
             */}
-            <span>
-              累计 <span className="font-mono text-foreground">{buf.lines.length}</span> 行，筛后{' '}
+            <span className="inline-flex shrink-0 items-center whitespace-nowrap" data-testid="logcat-counts">
+              累计 <span className="inline-block w-[9ch] shrink-0 text-right font-mono tabular-nums text-foreground" data-testid="logcat-total-count">{buf.lines.length}</span> 行，筛后{' '}
               <span
                 data-testid="logcat-shown-count"
                 className={cn(
-                  'inline-block w-[4ch] text-left font-mono',
+                  'inline-block w-[9ch] shrink-0 text-right font-mono tabular-nums',
                   keepAll ? 'text-muted-foreground' : 'text-foreground',
                 )}
               >
@@ -1308,6 +1218,8 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
           </div>
         </CardContent>
       </Card>
+
+      <KeywordTable open={pickerOpen} mode={keywordMode} currentKeyword={keyword} rows={saved} onRows={updateSaved} onSelect={setKeyword} onOpenChange={setPickerOpen} />
 
       {/* 日志卡吃掉剩余高度，内部滚动；控制卡在它上面且不参与压缩 */}
       <Card className="flex min-h-0 flex-1 flex-col">

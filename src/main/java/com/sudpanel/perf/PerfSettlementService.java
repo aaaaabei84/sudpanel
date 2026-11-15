@@ -23,7 +23,9 @@ public class PerfSettlementService {
     }
     public record Request(long caseId,Rules rules) {}
     private final PerfRepository perf; private final PerfEvidenceRepository evidence;
-    private final ApiRepository api; private final ApiRunner runner;
+    private ApiRepository api; private ApiRunner runner;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void useInterfaceCatalog(PerfApiCatalog catalog){this.api=catalog.repo();this.runner=catalog.runner();}
     private final ObjectMapper json=new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     public PerfSettlementService(PerfRepository perf,PerfEvidenceRepository evidence,ApiRepository api,ApiRunner runner) {
         this.perf=perf;this.evidence=evidence;this.api=api;this.runner=runner;
@@ -47,13 +49,9 @@ public class PerfSettlementService {
         spec=fillRound(spec,roundId);
         var game=plan.games().get(((Number)loop.get("gameId")).longValue());
         if(game==null)throw new IllegalStateException("本圈没有可核实的冻结游戏配置");
-        var overrides=new LinkedHashMap<String,String>();
-        for(String key:List.of("mg_id","app_id","room_id")) {
-            Object value=game.get(switch(key){case "mg_id"->"mgId";case "app_id"->"appId";default->"roomId";});
-            if(value!=null&&!String.valueOf(value).isBlank())overrides.put(key,String.valueOf(value));
-        }
+        var overrides=new LinkedHashMap<>(PerfGameParameters.values(game,plan));
         overrides.put("game_round_id",roundId);overrides.put("round_id",roundId);overrides.put("gameRoundId",roundId);
-        ApiExec exec=runner.executeWithEnvironment(spec,source.environment().withSessionScope("perf-run-"+runId),overrides,null,0,0);
+        ApiExec exec=runner.executeWithEnvironment(spec,PerfGameParameters.apply(source.environment(),overrides,plan).withSessionScope("perf-run-"+runId),overrides,null,0,0);
         Map<String,Object> summary=evaluate(loop,plan,rules,exec,tolerance,pushedPlayers(loopId));
         Long stepId=null;boolean missing=false;
         try {stepId=evidence.record(runId,loopId,((Number)loop.get("gameId")).longValue(),((Number)loop.get("loopNo")).intValue(),"结算归属核验",exec);}

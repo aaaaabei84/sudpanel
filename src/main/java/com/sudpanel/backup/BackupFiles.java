@@ -34,7 +34,7 @@ public final class BackupFiles {
         try(Connection c=connect(db);Statement s=c.createStatement()){
             try(ResultSet r=s.executeQuery("PRAGMA integrity_check")){if(!r.next()||!"ok".equals(r.getString(1))||r.next())throw new IllegalArgumentException("SQLite完整性校验失败");}
             var names=counts(c);for(String required:List.of("api_env","api_case","api_exec"))if(!names.containsKey(required))throw new IllegalArgumentException("不是可识别的平台数据库，缺少"+required);
-            if(names.containsKey("api_file"))try(var files=c.createStatement();var r=files.executeQuery("SELECT id,kind,filename,content_type,bytes,sha256,payload FROM api_file")){
+            for(String fileTable:List.of("api_file","perf_api_file","visibility_api_file"))if(names.containsKey(fileTable))try(var files=c.createStatement();var r=files.executeQuery("SELECT id,kind,filename,content_type,bytes,sha256,payload FROM "+fileTable)){
                 long total=0;int count=0;while(r.next()){
                     com.sudpanel.api.ApiFileStore.validId(r.getString(1));com.sudpanel.api.ApiFileStore.filename(r.getString(3));com.sudpanel.api.ApiFileStore.mime(r.getString(4));
                     String kind=r.getString(2);if(!Set.of("UPLOAD","RESPONSE","PARTIAL").contains(kind))throw new IllegalArgumentException("备份受管文件类型无效");
@@ -90,17 +90,25 @@ public final class BackupFiles {
                     new String[]{"api_workspace","id","payload","api-workspace"},
                     new String[]{"api_secret_reference","id","payload_sealed","secret-reference"},
                     new String[]{"api_http_profile","env_id || '.' || id","config_sealed","http-advanced-profile"},
-                    new String[]{"perf_run_conditions","run_id","conditions_json","perf-conditions"}))if(table(c,asset[0])){
+                    new String[]{"perf_run_conditions","run_id","conditions_json","perf-conditions"},
+                    new String[]{"perf_api_batch_plan","batch_id","sealed_plan","api-batch"},
+                    new String[]{"perf_api_workspace","id","payload","api-workspace"},
+                    new String[]{"perf_api_secret_reference","id","payload_sealed","secret-reference"},
+                    new String[]{"perf_api_http_profile","env_id || '.' || id","config_sealed","http-advanced-profile"},
+                    new String[]{"visibility_api_batch_plan","batch_id","sealed_plan","api-batch"},
+                    new String[]{"visibility_api_workspace","id","payload","api-workspace"},
+                    new String[]{"visibility_api_secret_reference","id","payload_sealed","secret-reference"},
+                    new String[]{"visibility_api_http_profile","env_id || '.' || id","config_sealed","http-advanced-profile"}))if(table(c,asset[0])){
                 try(var statement=c.createStatement();var rows=statement.executeQuery("SELECT "+asset[1]+","+asset[2]+" FROM "+asset[0])){
                     while(rows.next())validateSealed(keyBytes,asset[3],rows.getString(1),rows.getString(2));
                 }
             }
-            if(table(c,"api_exec")&&column(c,"api_exec","metadata")){
-                try(var statement=c.createStatement();var rows=statement.executeQuery("SELECT metadata FROM api_exec WHERE metadata IS NOT NULL")){
+            for(String source:List.of("api_exec","perf_api_exec","visibility_api_exec"))if(table(c,source)&&column(c,source,"metadata")){
+                try(var statement=c.createStatement();var rows=statement.executeQuery("SELECT metadata FROM "+source+" WHERE metadata IS NOT NULL")){
                     while(rows.next())validateMask(jsonOrNull(rows.getString(1)),keyBytes);
                 }
             }
-            for(String source:List.of("api_baseline","perf_step_exec"))if(table(c,source)&&column(c,source,"exec_json")){
+            for(String source:List.of("api_baseline","perf_api_baseline","visibility_api_baseline","perf_step_exec"))if(table(c,source)&&column(c,source,"exec_json")){
                 try(var statement=c.createStatement();var rows=statement.executeQuery("SELECT exec_json FROM "+source+" WHERE exec_json IS NOT NULL")){
                     while(rows.next()){
                         var execution=jsonOrNull(rows.getString(1));

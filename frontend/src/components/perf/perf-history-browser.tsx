@@ -6,8 +6,9 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
+import { NativeSelect } from '@/components/ui/native-select'
 
-const selectStyle = 'h-8 min-w-0 rounded-md border bg-background px-2 text-xs'
+const selectStyle = 'h-8 min-w-0 rounded-md border bg-background/70 backdrop-blur-md px-2 text-xs'
 export function PerfHistoryBrowser({ games, onSelect }: { games: PerfGame[]; onSelect: (run: PerfRun) => void }) {
   const visible = useContext(PageVisibilityContext)
   const [open, setOpen] = useState(false), [items, setItems] = useState<PerfRun[]>([]), [cursor, setCursor] = useState<string | null>(null)
@@ -45,10 +46,10 @@ export function PerfHistoryBrowser({ games, onSelect }: { games: PerfGame[]; onS
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="flex max-h-[90vh] flex-col overflow-hidden sm:max-w-4xl" data-testid="perf-history-dialog">
       <DialogHeader><DialogTitle>性能运行历史</DialogTitle></DialogHeader>
       <form className="grid grid-cols-2 gap-2 md:grid-cols-4" onSubmit={event => { event.preventDefault(); apply() }}>
-        <label className="space-y-1 text-xs">游戏<select className={`${selectStyle} w-full`} value={gameId} onChange={event => setGameId(event.target.value)} aria-label="历史游戏筛选"><option value="">全部游戏</option>{games.map(game => <option key={game.id} value={game.id}>{game.shortName || game.name}</option>)}</select></label>
-        <label className="space-y-1 text-xs">模式<select className={`${selectStyle} w-full`} value={mode} onChange={event => setMode(event.target.value)} aria-label="历史模式筛选"><option value="">全部模式</option><option value="NORMAL">重复开关游戏</option><option value="AI_ROOM">游戏内性能监测</option><option value="EARLY_SETTLE">异常时序</option></select></label>
-        <label className="space-y-1 text-xs">运行状态<select className={`${selectStyle} w-full`} value={status} onChange={event => setStatus(event.target.value)} aria-label="历史运行状态"><option value="">全部状态</option><option value="RUNNING,WAIT_DEVICE,WAIT_ENV">所有活动任务</option>{['COMPLETED', 'STOPPED', 'ABORTED', 'ERROR', 'INTERRUPTED'].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label className="space-y-1 text-xs">清理结果<select className={`${selectStyle} w-full`} value={cleanup} onChange={event => setCleanup(event.target.value)} aria-label="历史清理筛选"><option value="">全部清理结果</option><option value="FAILED">有清理失败圈</option><option value="SUCCESS">有清理成功圈</option><option value="NOT_RECORDED">有清理未记录圈</option></select></label>
+        <label className="space-y-1 text-xs">游戏<NativeSelect className={`${selectStyle} w-full`} value={gameId} onChange={event => setGameId(event.target.value)} aria-label="历史游戏筛选"><option value="">全部游戏</option>{games.map(game => <option key={game.id} value={game.id}>{game.shortName || game.name}</option>)}</NativeSelect></label>
+        <label className="space-y-1 text-xs">模式<NativeSelect className={`${selectStyle} w-full`} value={mode} onChange={event => setMode(event.target.value)} aria-label="历史模式筛选"><option value="">全部模式</option><option value="NORMAL">重复开关游戏</option><option value="AI_ROOM">游戏内性能监测</option><option value="EARLY_SETTLE">异常时序</option></NativeSelect></label>
+        <label className="space-y-1 text-xs">运行状态<NativeSelect className={`${selectStyle} w-full`} value={status} onChange={event => setStatus(event.target.value)} aria-label="历史运行状态"><option value="">全部状态</option><option value="RUNNING,WAIT_DEVICE,WAIT_ENV">所有活动任务</option>{['COMPLETED', 'STOPPED', 'ABORTED', 'ERROR', 'INTERRUPTED'].map(value => <option key={value} value={value}>{value}</option>)}</NativeSelect></label>
+        <label className="space-y-1 text-xs">清理结果<NativeSelect className={`${selectStyle} w-full`} value={cleanup} onChange={event => setCleanup(event.target.value)} aria-label="历史清理筛选"><option value="">全部清理结果</option><option value="FAILED">有清理失败圈</option><option value="SUCCESS">有清理成功圈</option><option value="NOT_RECORDED">有清理未记录圈</option></NativeSelect></label>
         <label className="space-y-1 text-xs md:col-span-2">开始时间（本地）<Input type="datetime-local" value={from} onChange={event => setFrom(event.target.value)} aria-label="历史开始时间" /></label>
         <label className="space-y-1 text-xs md:col-span-2">结束时间（本地）<Input type="datetime-local" value={to} onChange={event => setTo(event.target.value)} aria-label="历史结束时间" /></label>
         <Button type="submit" size="sm" disabled={loading} data-testid="perf-history-search">查询</Button><Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => { setGameId(''); setMode(''); setStatus(''); setCleanup(''); setFrom(''); setTo(''); void load(false, {}) }}>清空筛选</Button>

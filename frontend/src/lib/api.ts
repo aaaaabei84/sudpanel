@@ -43,6 +43,7 @@ import type {
   TestPoint,
   TriggerResponse,
   WalkCurrent,
+  WalkAction,
 } from '@/types'
 
 export interface ApiRequestControl {
@@ -177,10 +178,10 @@ export const api = {
   runSummary: (id: number) => req<RunSummary>(`/api/runs/${id}`),
   runResults: (id: number) => req<RunResults>(`/api/runs/${id}/results`),
   runCurrent: (id: number) => req<WalkCurrent>(`/api/runs/${id}/current`),
-  trigger: (id: number) => req<TriggerResponse>(`/api/runs/${id}/current/trigger`, { method: 'POST' }),
-  skip: (id: number) => req<void>(`/api/runs/${id}/current/skip`, { method: 'POST' }),
-  judge: (id: number, result: string, note: string) =>
-    req<void>(`/api/runs/${id}/current/judge`, jsonInit('POST', { result, note })),
+  trigger: (id: number, action: WalkAction) => req<TriggerResponse>(`/api/runs/${id}/current/trigger`, jsonInit('POST', action)),
+  skip: (id: number, action: WalkAction) => req<void>(`/api/runs/${id}/current/skip`, jsonInit('POST', action)),
+  judge: (id: number, result: string, note: string, action: WalkAction) =>
+    req<void>(`/api/runs/${id}/current/judge`, jsonInit('POST', { result, note, ...action })),
   stop: (id: number) => req<void>(`/api/runs/${id}/stop`, { method: 'POST' }),
 }
 
@@ -312,8 +313,8 @@ export const apitestApi = {
   updateScenario: (id: number, scenario: Omit<ApiScenario, 'id'>) =>
     req<ApiScenario>(`/api/apitest/scenarios/${id}`, jsonInit('PUT', scenario)),
   deleteScenario: (id: number) => req<void>(`/api/apitest/scenarios/${id}`, { method: 'DELETE' }),
-  runScenario: (id: number, repeatCount = 1, intervalSeconds = 0) =>
-    req<ApiBatch>(`/api/apitest/scenarios/${id}/run`, jsonInit('POST', { repeatCount, intervalSeconds })),
+  runScenario: (id: number, repeatCount = 1, intervalSeconds = 0, stepIntervalSeconds = 0) =>
+    req<ApiBatch>(`/api/apitest/scenarios/${id}/run`, jsonInit('POST', { repeatCount, intervalSeconds, stepIntervalSeconds })),
   cases: () => req<ApiCase[]>('/api/apitest/cases'),
   createCase: (c: ApiCaseInput) => req<ApiCase>('/api/apitest/cases', jsonInit('POST', c)),
   updateCase: (id: number, c: ApiCaseInput) =>

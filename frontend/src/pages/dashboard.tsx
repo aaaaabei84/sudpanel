@@ -1,6 +1,6 @@
 import type { PanelLocation } from '@/lib/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowRight, Gamepad2, Gauge, ListChecks, Plug, ScrollText, Smartphone } from 'lucide-react'
+import { Activity, ArrowRight, Gamepad2, Gauge, ListChecks, Plug, ScrollText, Smartphone } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -19,13 +19,14 @@ import type { PerfRun, RunListItem, ApiBatch } from '@/types'
 
 // 2026-10-04（需求 #45）：'manage' 已移除 —— 「测试点管理」不再是独立页面，
 // 它收进了 mgtoapp 页的「测试点管理」弹窗。这里少一项，侧边栏（App.tsx 的 NAV）也要同步少一项。
-export type NavPage = 'verify' | 'apptomg' | 'mgtoapp' | 'perf' | 'apitest' | 'logcat'
+export type NavPage = 'verify' | 'apptomg' | 'mgtoapp' | 'perf' | 'monitor' | 'apitest' | 'logcat'
 
 const ENTRIES: { page: NavPage; label: string; desc: string; icon: typeof Gamepad2 }[] = [
   // 2026-10-14（需求 #89）：apptomg / mgtoapp 折叠成一项「上报校验」——
   // 它们是同一个校验的两个方向，各占一个入口只会让侧边栏更长、还得每次先分辨方向。
-  { page: 'verify', label: '上报校验', desc: 'apptomg / mgtoapp：选方向后进入各自的测试页', icon: ListChecks },
+  { page: 'verify', label: '功能走查', desc: 'APP→MG / MG→APP：统一选点、人工操作与证据判定', icon: ListChecks },
   { page: 'perf', label: '性能测试', desc: '压测 / 异常时序，采样与判定', icon: Gauge },
+  { page: 'monitor', label: '实时性能监测', desc: '单独采样 CPU、总内存与六个内存分项', icon: Activity },
   { page: 'apitest', label: '接口测试', desc: '接口用例、返回码释义、定时与批量', icon: Plug },
   { page: 'logcat', label: '上报查询', desc: '实时查看手机上报日志，可按关键字与级别筛', icon: ScrollText },
 ]
@@ -110,7 +111,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: NavPage, sele
           </Button>
         </CardHeader>
         {(devicesError || deviceStatusHint(devices) || devicesRefreshing || lastUpdated != null) && <CardContent className="space-y-1 pb-3 pt-0 text-xs">
-          {devicesError ? <p role="status" data-testid="dashboard-device-error" className="text-amber-700 dark:text-amber-400">设备查询失败：{devicesError}。请检查 ADB 和 USB 连接后重试。</p> : <p data-testid="dashboard-device-hint" className="text-muted-foreground">{deviceStatusHint(devices) || (devicesRefreshing ? '正在检查设备…' : '设备连接正常')}</p>}
+          {devicesError ? <p role="status" data-testid="dashboard-device-error" className="text-amber-700 dark:text-amber-400">设备查询失败：{devicesError}。请检查 ADB 和 USB 连接后重试。</p> : <p data-testid="dashboard-device-hint" className="text-muted-foreground">{deviceStatusHint(devices) || (devicesRefreshing && lastUpdated == null ? '正在检查设备…' : '设备连接正常')}</p>}
           {lastUpdated != null && <p className="text-muted-foreground">最近检查 {formatDeviceCheckedAt(lastUpdated)} · 页面可见时每 5 秒检查</p>}
         </CardContent>}
         <CardContent className="grid gap-4 md:grid-cols-3">
@@ -189,7 +190,8 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: NavPage, sele
             </div>
           </CardContent>
         )}
-        {devices.length === 0 && !devicesError && !devicesRefreshing && (
+        {/* 自动刷新仍保留最近一次空结果，不能每5秒先移除提示、再撑回整张卡。 */}
+        {devices.length === 0 && !devicesError && (
           <CardContent className="pt-0">
             <div className="rounded-xl border border-dashed border-border/80 p-5 text-sm text-muted-foreground text-center">
               未检测到设备：确认手机已开启 USB 调试并授权，然后点「刷新设备」。
@@ -202,6 +204,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: NavPage, sele
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {ENTRIES.map((e) => (
           <EntryCard
+            tone={e.page}
             key={e.page}
             icon={e.icon}
             title={e.label}
@@ -247,7 +250,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: NavPage, sele
               size="sm"
               variant="ghost"
               className="text-xs text-muted-foreground"
-              onClick={() => onNavigate(funcRuns?.some((r) => r.direction === 'MGTOAPP') ? 'mgtoapp' : 'apptomg')}
+              onClick={() => onNavigate('verify')}
             >
               查看全部 <ArrowRight className="ml-1 h-3.5 w-3.5" />
             </Button>

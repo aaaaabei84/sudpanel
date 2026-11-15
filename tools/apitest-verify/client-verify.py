@@ -419,7 +419,8 @@ def test_configuration_snapshot():
     control("gate-wait?id=snapshot&timeout=10")
     settings(env["id"], "snapshot-new")
     must("PUT", f'/case-groups/{group["id"]}', {"name": group["name"], "envId": other["id"]})
-    update_case(target, url=MOCK + "/capture/snapshot-new", body='{"marker":"{{marker}}","revision":"new"}')
+    changed_target = update_case(target, url=MOCK + "/capture/snapshot-new",
+                                 body='{"marker":"{{marker}}","revision":"new"}')
     control("gate-release?id=snapshot", {})
     result = wait_batch(batch)
     wire = journal()
@@ -439,11 +440,36 @@ def test_configuration_snapshot():
     again = start(scen)
     control("gate-wait?id=snapshot&timeout=10")
     control("gate-release?id=snapshot", {})
-    wait_batch(again)
+    second_result = wait_batch(again)
+    unchanged = journal()[-1]
+    check("公共源用例修改不覆盖已保存的场景私有副本", unchanged["path"] == "/capture/snapshot-old"
+          and unchanged["json"].get("revision") == "old", unchanged)
+    check("场景固定环境身份但下次运行重新冻结该环境当前值",
+          unchanged["json"].get("marker") == "snapshot-new"
+          and header(unchanged, "X-Marker") == ["snapshot-new"]
+          and metadata(second_result["execs"][-1]).get("envId") == env["id"], second_result)
+    # Only an explicit scene edit replaces its private template and environment binding.
+    replacement = json.loads(json.dumps(scen))
+    next(s for s in replacement["steps"] if s["key"] == "target").update(
+        {"caseSnapshot": changed_target, "envId": other["id"]})
+    updated_scene = must("PUT", f'/scenarios/{scen["id"]}', replacement)
+    old_gate = next(s for s in scen["steps"] if s["key"] == "gate")
+    new_gate = next(s for s in updated_scene["steps"] if s["key"] == "gate")
+    saved_target = next(s for s in updated_scene["steps"] if s["key"] == "target")
+    check("显式保存只替换目标步骤副本并保留其它步骤", old_gate == new_gate
+          and saved_target.get("caseSnapshot") == changed_target
+          and saved_target.get("envId") == other["id"], updated_scene)
+    reset()
+    changed = start(updated_scene)
+    control("gate-wait?id=snapshot&timeout=10")
+    control("gate-release?id=snapshot", {})
+    changed_result = wait_batch(changed)
     new = journal()[-1]
-    check("下次运行采用已修改配置", new["path"] == "/capture/snapshot-new"
+    check("显式修改场景副本后才采用新版模板及所选环境", new["path"] == "/capture/snapshot-new"
           and new["json"].get("marker") == "different-env"
-          and new["json"].get("revision") == "new", new)
+          and new["json"].get("revision") == "new"
+          and metadata(changed_result["execs"][-1]).get("envId") == other["id"], new)
+    check("场景副本保存不回写公共源用例", must("GET", f'/cases/{target["id"]}') == changed_target)
     must("PUT", f'/envs/{env["id"]}', {"name": "renamed-after-run-" + SUFFIX})
     old_history = must("GET", f"/batches/{history_id}")["execs"][-1]
     check("环境重命名不改写历史名称", metadata(old_history).get("envName") == env["name"], metadata(old_history))

@@ -190,8 +190,7 @@ const cm = JSON.parse(await ev(`(() => {
   const d = ds.find(x => x.innerText.includes('用例管理'))
   if (!d) return '{"found":false}'
   const r = d.getBoundingClientRect()
-  const rows = [...d.querySelectorAll('div')].filter(x =>
-    typeof x.className === 'string' && x.className.split(' ').includes('hover:scale-[1.03]'))
+  const rows = [...d.querySelectorAll('[data-testid^="case-pick-"]')].map(x => x.closest('.group')).filter(Boolean)
   // 滚动容器不按高度找（列表为空时它很矮，按高度找会找不到而误判失败），
   // 而是按「弹窗自己不滚、里面某层负责滚」这个真正要守住的结构来找。
   const scroller = [...d.querySelectorAll('div')].find(x => {
@@ -263,14 +262,49 @@ check('标题行固定不滚、列表区内部滚动', cm.scrolls === true && cm
 if (cm.rowCount === 0) {
   // 走到这里说明 run-ui.sh 的播种没生效 —— 别让它静默变成「没验」
   check('列表里有用例行可供断言（run-ui.sh 应已播一条占位用例）', false,
-    '行数为 0：卡片式两行与悬停放大这两组断言无法验证')
+    '行数为 0：卡片式两行与悬停反馈这两组断言无法验证')
 } else {
   check(`用例是卡片式两行（实测行高 ${cm.rowH}px，需 ≥ 44）`, cm.rowH >= 44, `行高 ${cm.rowH}`)
-  check('悬停放大挂上了（hover:scale-[1.03]）', cm.rowCls.includes('hover:scale-[1.03]'), cm.rowCls)
-  check('放大带层级（relative + hover:z-10，否则会被下一行盖住）',
-    cm.rowCls.split(' ').includes('relative') && cm.rowCls.includes('hover:z-10'), cm.rowCls)
-  check('放大的过渡与操作按钮淡入共用 duration-150', cm.rowCls.includes('duration-150'), cm.rowCls)
-  // 操作按钮平时不显示、悬停才出现 —— 这是「整条放大」之外的第二套悬停效果，两者要共用过渡
+  // 行身份由用例复选框确定，不能依赖会随视觉方案调整的动画类。
+  // 用例行常驻果冻底板，悬停只亮高光；文字不缩放，材质不随指针挂卸。
+  const rowAppearance = () => ev(`(() => {
+    const d = [...document.querySelectorAll('[role=dialog]')].find(x => x.innerText.includes('用例管理'))
+    const row = d?.querySelector('[data-testid^="case-pick-"]')?.closest('.group')
+    if (!row) return null
+    const r = row.getBoundingClientRect(), s = getComputedStyle(row)
+    return {width:row.offsetWidth,height:row.offsetHeight,background:s.backgroundColor,
+      border:s.borderTopColor,transform:s.transform,hovered:row.matches(':hover'),glow:Number(getComputedStyle(row,'::before').opacity),glassDisplay:getComputedStyle(row,'::after').display,glassOpacity:Number(getComputedStyle(row,'::after').opacity),material:row.style.getPropertyValue('--liquid-refraction'),
+      x:r.x+r.width/2,y:r.y+r.height/2}
+  })()`)
+  await send('Input.dispatchMouseEvent', {type:'mouseMoved',x:0,y:0})
+  await sleep(250)
+  const rowBeforeHover = await rowAppearance()
+  await send('Input.dispatchMouseEvent', {type:'mouseMoved',x:rowBeforeHover.x,y:rowBeforeHover.y})
+  await sleep(250)
+  const rowAfterHover = await rowAppearance()
+  check('真实悬停显示高光且常态果冻材质保持不变', rowAfterHover?.hovered === true
+    && rowBeforeHover.glassDisplay === 'block' && rowAfterHover.glassDisplay === 'block'
+    && rowBeforeHover.glassOpacity === 1 && rowAfterHover.glassOpacity === 1
+    && rowBeforeHover.glow < .01 && rowAfterHover.glow > .95
+    && !!rowBeforeHover.material && rowBeforeHover.material === rowAfterHover.material,
+    JSON.stringify({before:rowBeforeHover,after:rowAfterHover}))
+  // offset尺寸排除父玻璃整体姿态的投影变化，同时单独守住行自身没有transform。
+  check('悬停不缩放用例行，行布局尺寸保持不变', rowBeforeHover.width === rowAfterHover?.width
+    && rowBeforeHover.height === rowAfterHover?.height
+    && rowBeforeHover.transform === 'none' && rowAfterHover?.transform === 'none',
+    JSON.stringify({before:rowBeforeHover,after:rowAfterHover}))
+  check('颜色过渡与操作按钮淡入共用 duration-150', cm.rowCls.includes('duration-150'), cm.rowCls)
+  await send('Input.dispatchMouseEvent', {type:'mouseMoved',x:0,y:0})
+  await sleep(250)
+  // 操作按钮平时不显示、悬停才出现，继续核对原有淡入时长。
+  // 等浏览器实际完成opacity过渡；后台/并行GPU负载下Node的250ms不证明CSS已完成150ms。
+  await ev(`new Promise(resolve => {
+    const d=[...document.querySelectorAll('[role=dialog]')].find(x=>x.innerText.includes('用例管理'));
+    const wrap=d?.querySelector('button[title="编辑"]')?.parentElement, deadline=performance.now()+1500;
+    const frame=()=>{if(!wrap)return resolve();getComputedStyle(wrap).opacity;
+      if(!wrap.getAnimations().some(a=>a.playState==='running')||performance.now()>=deadline)resolve();else requestAnimationFrame(frame)};
+    requestAnimationFrame(frame);
+  })`)
   const hoverBtn = JSON.parse(await ev(`(() => {
     const d = [...document.querySelectorAll('[role=dialog]')].find(x => x.innerText.includes('用例管理'))
     const b = d && d.querySelector('button[title="编辑"]')
@@ -280,11 +314,13 @@ if (cm.rowCount === 0) {
       found: true,
       opacity: getComputedStyle(wrap).opacity,
       transition: getComputedStyle(wrap).transitionDuration,
+      hovered: b.closest('[data-liquid-option="case-row"]')?.matches(':hover'),
+      animations: wrap.getAnimations().map(a=>a.playState),
     })
   })()`)) || {}
   check('行内操作按钮平时隐藏（悬停才出现，避免平时就占满一行）', hoverBtn.opacity === '0',
-    `opacity=${hoverBtn.opacity}`)
-  check('操作按钮的过渡时长也是 150ms（与放大动效一致，否则一个快一个慢会显得散）',
+    JSON.stringify(hoverBtn))
+  check('操作按钮的过渡时长也是 150ms（与行颜色反馈一致）',
     (hoverBtn.transition || '').includes('0.15'), hoverBtn.transition)
 
   // ---------- 点击整条即可选中（需求 #47）----------
@@ -296,14 +332,13 @@ if (cm.rowCount === 0) {
     // 弹窗标题里那行是「共 X 条，已选 Y 条」——顺序与入口按钮上的「已选 N / 共 M」相反，
     // 按印象写正则会一次都匹配不上，然后表现成「点行没反应」（实测踩过）。
     const m = d.innerText.match(/共\\s*(\\d+)\\s*条，已选\\s*(\\d+)\\s*条/)
-    const rows = [...d.querySelectorAll('div')].filter(x =>
-      typeof x.className === 'string' && x.className.split(' ').includes('hover:scale-[1.03]'))
+    const rows = [...d.querySelectorAll('[data-testid^="case-pick-"]')].map(x => x.closest('.group')).filter(Boolean)
     return JSON.stringify({
       found: true, picked: m ? Number(m[2]) : -1, total: m ? Number(m[1]) : -1,
       rows: rows.length,
       cursor: rows.length ? getComputedStyle(rows[0]).cursor : '',
       select: rows.length ? getComputedStyle(rows[0]).userSelect : '',
-      origin: rows.length ? getComputedStyle(rows[0]).transformOrigin : '',
+      transform: rows.length ? getComputedStyle(rows[0]).transform : '',
       checked: rows.length
         ? rows[0].querySelector('[role=checkbox], button[data-state]')?.getAttribute('data-state') : null,
     })
@@ -311,8 +346,7 @@ if (cm.rowCount === 0) {
 
   const clickRow = () => ev(`(() => {
     const d = [...document.querySelectorAll('[role=dialog]')].find(x => x.innerText.includes('用例管理'))
-    const row = d && [...d.querySelectorAll('div')].find(x =>
-      typeof x.className === 'string' && x.className.split(' ').includes('hover:scale-[1.03]'))
+    const row = d?.querySelector('[data-testid^="case-pick-"]')?.closest('.group')
     if (!row) return 'NOT_FOUND'
     row.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     return 'OK'
@@ -321,9 +355,8 @@ if (cm.rowCount === 0) {
   const before = JSON.parse(await pickState() || '{}')
   check('行上是手型光标（看得出整条可点）', before.cursor === 'pointer', before.cursor)
   check('整行禁用了文字拖选（否则拖到一半松手会误改勾选）', before.select === 'none', before.select)
-  // 放大基点钉在左边缘 —— 从中心放大时左侧那个方块会跟着位移，正是用户说的「方块会移动」
-  check('放大基点是左边缘（origin-left，方块不再位移）',
-    (before.origin || '').startsWith('0px'), before.origin)
+  check('用例行不再施加额外变换，复选框不会因行缩放位移',
+    before.transform === 'none', before.transform)
 
   await clickRow()
   await sleep(400)
@@ -341,8 +374,7 @@ if (cm.rowCount === 0) {
   // 关键回归：点复选框自己。若没挡住冒泡，复选框 toggle 一次、冒泡到整行又 toggle 一次 = 净不变
   const clickBox = () => ev(`(() => {
     const d = [...document.querySelectorAll('[role=dialog]')].find(x => x.innerText.includes('用例管理'))
-    const row = d && [...d.querySelectorAll('div')].find(x =>
-      typeof x.className === 'string' && x.className.split(' ').includes('hover:scale-[1.03]'))
+    const row = d?.querySelector('[data-testid^="case-pick-"]')?.closest('.group')
     const box = row && row.querySelector('[role=checkbox], button[data-state]')
     if (!box) return 'NOT_FOUND'
     box.dispatchEvent(new MouseEvent('click', { bubbles: true }))
@@ -488,9 +520,7 @@ if (cm.rowCount === 0) {
     (afterCreate.text || '').includes('还是空的'), (afterCreate.text || '').slice(0, 120))
 
   // 删掉它，避免给后续跑留下垃圾分组。
-  // 先接管 window.confirm：无头 Chrome 里它会自动取消，不接管的话点了删除什么也不会发生，
-  // 然后断言会报「删不掉」，看起来像功能坏了（实测踩过）。
-  await ev(`(() => { window.confirm = () => true; return 'OK' })()`)
+  // 删除现在使用平台内的居中确认；必须明确点击确认，不能绕过交互直接改库。
   const delClick = await ev(`(() => {
     const d = [...document.querySelectorAll('[role=dialog]')].find(x => x.innerText.includes('用例管理'))
     const nm = ${JSON.stringify(gname)}
@@ -502,6 +532,10 @@ if (cm.rowCount === 0) {
     if (!b) return 'NO_BTN'
     b.click(); return 'OK'
   })()`)
+  await sleep(250)
+  const groupConfirm = await ev(`(()=>{const d=document.querySelector('[data-testid="case-groups-delete-dialog"]');if(!d)return null;const r=d.getBoundingClientRect();return {centered:Math.abs(r.x+r.width/2-innerWidth/2)<2&&Math.abs(r.y+r.height/2-innerHeight/2)<2,keepsCases:d.textContent.includes('不会删除用例')}})()`)
+  check('分组删除先显示居中确认并明确保留组内用例', groupConfirm?.centered === true && groupConfirm?.keepsCases === true, JSON.stringify(groupConfirm))
+  await ev(`document.querySelector('[data-testid="case-groups-delete-confirm"]')?.click()`)
   await sleep(1200)
   const afterDelete = await ev(`(() => {
     const d = [...document.querySelectorAll('[role=dialog]')].find(x => x.innerText.includes('用例管理'))
@@ -1029,15 +1063,11 @@ check('侧边栏不再有独立的「测试点管理」入口（需求 #45）',
 // 改为两步：先点侧边栏「上报校验」，再点页面上的卡片。
 await ev(`(() => {
   const b = [...document.querySelectorAll('[data-slot="sidebar-menu-button"]')]
-    .find(e => e.textContent.trim() === '上报校验')
+    .find(e => e.textContent.trim() === '功能走查')
   if (b) b.click(); return 'OK'
 })()`)
 await sleep(700)
-await ev(`(() => {
-  const card = [...document.querySelectorAll('[role=button]')]
-    .find(e => (e.getAttribute('aria-label') || '').startsWith('mgtoapp'))
-  if (card) card.click(); return card ? 'OK' : 'NO_CARD'
-})()`)
+// 两方向已合为同一人工走查页面，无需再次选择方向卡片。
 await sleep(1500)
 
 const mgOpen = await ev(`(() => {
@@ -1059,7 +1089,7 @@ const mg = JSON.parse(await ev(`(() => {
     w: Math.round(r.width),
     hasGame: d.innerText.includes('游戏态'),
     hasPlayer: d.innerText.includes('玩家态'),
-    hasStateCol: d.innerText.includes('state（过滤关键字）'),
+    hasStateCol: d.innerText.includes('状态名（state）'),
     saveBtns: btns.filter(t => t === '保存' || t === '新增').length,
     // 行内二次确认是「点删除之后才出现」的，刚打开时不该有
     confirmBtns: btns.filter(t => t === '确定删').length,
@@ -1067,8 +1097,8 @@ const mg = JSON.parse(await ev(`(() => {
 })()`)) || {}
 check('「测试点管理」弹窗打开了', mg.found === true)
 check(`弹窗与「用例管理」同规格（实测 ${mg.w}px，需 ≥ 1100）`, mg.w >= 1100, `宽 ${mg.w}`)
-check('弹窗里有游戏态与玩家态两张表', mg.hasGame && mg.hasPlayer)
-check('表头是 state（过滤关键字）', mg.hasStateCol === true)
+check('弹窗里有游戏态与玩家态测试点', mg.hasGame && mg.hasPlayer)
+check('表头是 状态名（state）', mg.hasStateCol === true)
 check('每行有显式「保存 / 新增」按钮（需求 #46，不再是失焦即存）', mg.saveBtns > 0, `${mg.saveBtns} 个`)
 check('删除确认是行内的，不是一打开就摆着', mg.confirmBtns === 0, `${mg.confirmBtns} 个`)
 
@@ -1108,16 +1138,14 @@ const pickedName = await clickCard('用例管理')
 await sleep(900)
 await ev(`(() => {
   const d = [...document.querySelectorAll('[role=dialog]')].find(x => x.innerText.includes('用例管理'))
-  const row = d && [...d.querySelectorAll('div')].find(x =>
-    typeof x.className === 'string' && x.className.split(' ').includes('hover:scale-[1.03]'))
+  const row = d?.querySelector('[data-testid^="case-pick-"]')?.closest('.group')
   if (row) row.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   return 'OK'
 })()`)
 await sleep(500)
 const rowName = await ev(`(() => {
   const d = [...document.querySelectorAll('[role=dialog]')].find(x => x.innerText.includes('用例管理'))
-  const row = d && [...d.querySelectorAll('div')].find(x =>
-    typeof x.className === 'string' && x.className.split(' ').includes('hover:scale-[1.03]'))
+  const row = d?.querySelector('[data-testid^="case-pick-"]')?.closest('.group')
   if (!row) return ''
   const sp = row.querySelector('span.truncate')
   return sp ? sp.textContent.trim() : ''
@@ -1203,10 +1231,8 @@ const CASE_DLG = `[...document.querySelectorAll('[role=dialog]')]
 const EDIT_DLG = `[...document.querySelectorAll('[role=dialog]')]
   .find(x => x.innerText.includes('用例名称'))`
 /** 找到「界面断言用·响应体断言」那一行（用例卡片）。 */
-const ASSERT_ROW = `[...(${CASE_DLG}).querySelectorAll('div')].find(x =>
-  typeof x.className === 'string'
-  && x.className.split(' ').includes('hover:scale-[1.03]')
-  && x.innerText.includes('界面断言用·响应体断言'))`
+const ASSERT_ROW = `[...(${CASE_DLG}).querySelectorAll('[data-testid^="case-pick-"]')]
+  .map(x => x.closest('.group')).find(x => x?.innerText.includes('界面断言用·响应体断言'))`
 
 const openMgr = await clickCard('用例管理')
 await sleep(1000)
@@ -1274,46 +1300,35 @@ check('「是某类型」那一行的期望值变成了类型下拉（连值都�
 check('每行都有删除按钮', edAsserts.delBtns === 3, `${edAsserts.delBtns} 个`)
 check('有「添加断言」按钮', edAsserts.addBtn === true)
 
-// 原生下拉的弹出菜单由浏览器绘制，不存在Radix的select-content节点。
-// 保留原判据的目的：条件齐全、分组清楚、控件可见可点击，列表末项可用键盘到达。
+// 公共玻璃菜单保留真实select的数据契约；点击和键盘验证针对可见触发器。
 async function nativeSelectProbe(selector) {
   const expression = `(${EDIT_DLG}).querySelector(${JSON.stringify(selector)})`
+  const visible = `(${expression})?.nextElementSibling`
   const before = JSON.parse(await ev(`(() => {
-    const el = ${expression}; if (!el) return '{"found":false}'
-    el.scrollIntoView({block:'center'}); el.focus()
-    const r=el.getBoundingClientRect()
+    const el=${expression},trigger=${visible};if(!el||!trigger)return '{"found":false}'
+    trigger.scrollIntoView({block:'center'});trigger.focus()
+    const r=trigger.getBoundingClientRect()
     return JSON.stringify({found:el instanceof HTMLSelectElement,old:el.value,
       options:[...el.options].filter(o=>o.value!=='').map(o=>({value:o.value,label:o.textContent.trim()})),
       groups:[...el.querySelectorAll('optgroup')].map(g=>g.label),
-      visible:r.height>0&&r.top>=0&&r.bottom<=window.innerHeight,
-      hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})
+      visible:r.height>0&&r.top>=0&&r.bottom<=innerHeight,
+      hit:trigger.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})
   })()`)) || {}
   if (!before.found) return before
-  const opened = await realClick(expression)
-  await send('Input.dispatchKeyEvent', {type:'keyDown',key:'End',code:'End',windowsVirtualKeyCode:35})
-  await send('Input.dispatchKeyEvent', {type:'keyUp',key:'End',code:'End',windowsVirtualKeyCode:35})
-  await send('Input.dispatchKeyEvent', {type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
-  await send('Input.dispatchKeyEvent', {type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+  const opened=await realClick(visible)
+  for(let i=0;i<60;i++){if(await ev(`document.activeElement?.getAttribute('role')==='option'`))break;await sleep(50)}
+  for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'End',code:'End',windowsVirtualKeyCode:35})
+  for(let i=0;i<60;i++){if(await ev(`document.activeElement?.textContent.trim()===${JSON.stringify(before.options.at(-1)?.label)}`))break;await sleep(50)}
+  for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
   await sleep(180)
-  let selected = await ev(`(${expression})?.value`)
-  // macOS 原生弹层不消费CDP的End导航；关闭弹层后用真实字符键做类型搜索。
-  // 仍要求浏览器实际选中末项，不能用value setter替代这个判据。
-  if (selected !== before.options.at(-1)?.value) {
-    await ev(`(${expression})?.focus()`)
-    for (const character of before.options.at(-1)?.label ?? '') {
-      await send('Input.dispatchKeyEvent', {type:'keyDown',key:character,text:character,windowsVirtualKeyCode:0})
-      await send('Input.dispatchKeyEvent', {type:'keyUp',key:character,windowsVirtualKeyCode:0})
-    }
-    await sleep(180)
-    selected = await ev(`(${expression})?.value`)
-  }
-  await ev(`(() => {const el=${expression};if(el){el.value=${JSON.stringify(before.old)};el.dispatchEvent(new Event('change',{bubbles:true}))}})()`)
+  const selected=await ev(`(${expression})?.value`)
+  await ev(`(()=>{const el=${expression};if(el){el.value=${JSON.stringify(before.old)};el.dispatchEvent(new Event('change',{bubbles:true}))}})()`)
   await sleep(120)
   return {...before,opened,keyboardLast:selected===before.options.at(-1)?.value,selected}
 }
 const opFit = await nativeSelectProbe('select[aria-label^="断言条件 "]')
 const opOpts = (opFit.options ?? []).map(o => o.label)
-check('判断条件能打开原生下拉且含14个条件', opFit.opened === 'OK' && opOpts.length === 14,
+check('判断条件能打开玻璃下拉且含14个条件', opFit.opened === 'OK' && opOpts.length === 14,
   JSON.stringify(opFit))
 const WANT_OPS = ['存在', '不存在', '是某类型', '等于', '不等于', '包含', '正则匹配',
   '大于', '大于等于', '小于', '小于等于', '长度等于', '属于集合', '符合 Schema']
@@ -1322,7 +1337,7 @@ check('下拉保留原13个中文条件并新增Schema条件',
 check('Schema条件存储值为schema', (opFit.options ?? []).some(o => o.value === 'schema' && o.label === '符合 Schema'), JSON.stringify(opFit.options))
 check('条件按8种用途分组显示', JSON.stringify(opFit.groups) === JSON.stringify(
   ['存在性', '类型', '相等', '文本', '数值', '长度', '集合', '结构']), JSON.stringify(opFit.groups))
-check('条件下拉在视口内可点击，末项可通过键盘到达（浏览器原生弹层）',
+check('条件下拉在视口内可点击，末项可通过键盘到达（公共玻璃菜单）',
   opFit.visible && opFit.hit && opFit.keyboardLast, JSON.stringify(opFit))
 const sources = await ev(`(()=>{const d=${EDIT_DLG};return [...d.querySelectorAll('select[aria-label^="断言来源 "]')].map(s=>[...s.options].map(o=>o.value))})()`)
 check('每行能选择响应JSON、响应头和响应耗时三种来源', sources.length===3 && sources.every(options=>JSON.stringify(options)===JSON.stringify(['BODY','HEADER','ELAPSED'])), JSON.stringify(sources))
@@ -2296,12 +2311,12 @@ check('★ 点清除按钮后输入框确实空了',
 check('清空之后清除按钮自己也收起来了',
   (await ev(`document.querySelector('[data-testid="logcat-keyword-clear"]') === null`)) === true)
 
-// ② 下拉与收藏
-check('下拉默认收起（没点之前不该挂在页面上挡着日志）',
+// ② 关键字表与新增；过滤输入和表中编辑草稿现在独立保存。
+check('选择关键字表默认收起（没点之前不该挡着日志）',
   (await ev(`document.querySelector('[data-testid="logcat-keyword-menu"]') === null`)) === true)
 await ev(`document.querySelector('[data-testid="logcat-keyword-picker"]').click()`)
 await sleep(280)
-check('点下拉按钮后菜单展开',
+check('点选择按钮后打开关键字表',
   (await ev(`!!document.querySelector('[data-testid="logcat-keyword-menu"]')`)) === true)
 
 /*
@@ -2335,7 +2350,7 @@ const menuGeo = async () => JSON.parse(await ev(`(() => {
     const b = e.getBoundingClientRect()
     const hit = document.elementFromPoint(
       Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2))
-    return { bottom: Math.round(b.bottom), inside: !!(hit && menu.contains(hit)) }
+    return { bottom: Math.round(b.bottom), inside: !!(hit && e.contains(hit)) }
   }
   const list = document.querySelector('[data-testid="logcat-keyword-list"]')
   return JSON.stringify({
@@ -2347,6 +2362,17 @@ const menuGeo = async () => JSON.parse(await ev(`(() => {
     save: probe('[data-testid="logcat-keyword-save"]'),
   }) })()`))
 
+const kwName = 'UI断言kw' + String(Date.now()).slice(-6)
+const prepareKeywordDraft = async value => {
+  await ev(`(()=>{const input=document.querySelector('#keyword-table-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}));return 'OK'})()`)
+  for(let retry=0;retry<80;retry++) {
+    if(await ev(`document.querySelector('[data-testid="logcat-keyword-save"]')?.matches(':enabled')`)) return
+    await sleep(50)
+  }
+  throw Error('填入有效关键字后保存按钮仍未就绪')
+}
+// 空草稿应禁用保存；几何命中须在有效草稿的真实可操作状态下验证。
+await prepareKeywordDraft(kwName)
 const geo0 = await menuGeo()
 check('★ 展开的面板没有被祖先裁切（改前实测：控制卡从底边切掉 50px）',
   geo0.clippedPx === 0,
@@ -2357,8 +2383,6 @@ check('★ 保存按钮同理 —— 它是这一层唯一的出口，被切掉�
   geo0.save?.inside === true, JSON.stringify(geo0.save))
 check('面板整体落在视口里', geo0.inViewport === true, JSON.stringify(geo0))
 
-const kwName = 'UI断言kw' + String(Date.now()).slice(-6)
-await setKw(kwName)
 await ev(`(() => {
   const inp = document.querySelector('[data-testid="logcat-keyword-note"]')
   if (!inp) return 'NO_NOTE'
@@ -2378,11 +2402,11 @@ check('★ 保存后关键字出现在下拉里', afterSave.includes(kwName), JS
 check('★ 注释也一起显示出来了（存两部分就是为了这个）',
   afterSave.includes('界面断言用的注释'), JSON.stringify(afterSave.slice(0, 160)))
 
-// ③ 从下拉里选回刚存的那条
+// ③ 从关键字表选回刚存的那条。
 await setKw('随便别的词')
 await ev(`(() => {
   const menu = document.querySelector('[data-testid="logcat-keyword-menu"]')
-  const item = menu && [...menu.querySelectorAll('button')].find(b => b.textContent.includes(${JSON.stringify(kwName)}))
+  const item = menu && [...menu.querySelectorAll('[data-testid^="logcat-keyword-item-"]')].find(element => element.textContent === ${JSON.stringify(kwName)})?.closest('[data-liquid-option=keyword-row]')
   if (item) item.click()
   return item ? 'OK' : 'NO_ITEM' })()`)
 await sleep(320)
@@ -2398,13 +2422,15 @@ await sleep(280)
 const delAct = await ev(`(() => {
   const menu = document.querySelector('[data-testid="logcat-keyword-menu"]')
   if (!menu) return 'NO_MENU'
-  // 直接按 data-testid 前缀定位删除按钮（每一行都有一个），再用 aria-label 认领那一行。
-  // 一开始是按「div 文本包含关键字」取最后一个 div —— 那取到的是行**内层**的容器，
-  // 而删除按钮是它的兄弟节点，于是永远 NO_DEL。
+  // 直接定位实际表格行，再认领该行的删除按钮；草稿区的同名文本不能算列表记录。
   const btns = [...menu.querySelectorAll('button[data-testid^="logcat-keyword-del-"]')]
-  const btn = btns.find(b => (b.getAttribute('aria-label') || '').includes(${JSON.stringify(kwName)}))
+  const btn = btns.find(b => b.closest('[data-liquid-option=keyword-row]')?.querySelector('[data-testid^="logcat-keyword-item-"]')?.textContent === ${JSON.stringify(kwName)})
   if (!btn) return 'NO_DEL:' + btns.length
   btn.click(); return 'OK' })()`)
+await sleep(250)
+const keywordConfirm = await ev(`(()=>{const d=document.querySelector('[data-testid="action-confirmation"]');if(!d)return null;const r=d.getBoundingClientRect();return {centered:Math.abs(r.x+r.width/2-innerWidth/2)<2&&Math.abs(r.y+r.height/2-innerHeight/2)<2,containsKeyword:d.textContent.includes(${JSON.stringify(kwName)})}})()`)
+check('删除关键字先在屏幕中央确认具体条目', keywordConfirm?.centered === true && keywordConfirm?.containsKeyword === true, JSON.stringify(keywordConfirm))
+await ev(`(()=>{const d=document.querySelector('[data-testid="action-confirmation"]');[...d?.querySelectorAll('button')??[]].find(b=>b.textContent.trim()==='确认')?.click()})()`)
 await sleep(900)
 /*
  * 判据要落在「那一行还在不在」上，不能拿整块菜单的 innerText 去搜关键字 ——
@@ -2415,7 +2441,7 @@ const delLeft = await ev(`(() => {
   const menu = document.querySelector('[data-testid="logcat-keyword-menu"]')
   if (!menu) return -1
   return [...menu.querySelectorAll('button[data-testid^="logcat-keyword-del-"]')]
-    .filter(b => (b.getAttribute('aria-label') || '').includes(${JSON.stringify(kwName)})).length })()`)
+    .filter(b => b.closest('[data-liquid-option=keyword-row]')?.querySelector('[data-testid^="logcat-keyword-item-"]')?.textContent === ${JSON.stringify(kwName)}).length })()`)
 check('★ 点删除后那条从下拉里消失',
   delAct === 'OK' && delLeft === 0, `${delAct} / 同名的删除按钮还剩 ${delLeft} 个`)
 
@@ -2442,6 +2468,7 @@ await ev(`(() => {
 await sleep(1000)
 await ev(`document.querySelector('[data-testid="logcat-keyword-picker"]').click()`)
 await sleep(350)
+await prepareKeywordDraft(kwName + '-geometry')
 
 const geoTall = await menuGeo()
 check('★ 关键字很多时面板自己收口：不被裁、也不顶出屏幕',
@@ -2462,13 +2489,14 @@ const geoShort = await menuGeo()
 check('★★ 窗口变矮后重算，面板仍不被裁（写死 max-height 的写法会在这里红）',
   geoShort.clippedPx === 0 && geoShort.inViewport === true,
   `面板底边 ${geoShort.bottom} / 裁剪边界 ${geoShort.cut} / 被切 ${geoShort.clippedPx}px`)
+check('短窗口仍能真实点击有效草稿的保存按钮', geoShort.save?.inside === true, JSON.stringify(geoShort.save))
 check('窗口变矮时面板确实收得比之前矮（证明高度是按可用空间算的，不是写死的）',
   geoShort.height < geoTall.height, `${geoTall.height} → ${geoShort.height}`)
 await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 await sleep(500)
 
 // 收尾：关掉面板 + 把刚播的测试数据删干净
-await ev(`document.querySelector('[data-testid="logcat-keyword-picker"]').click()`)
+await ev(`(()=>{const d=document.querySelector('[data-testid="logcat-keyword-menu"]');[...d?.querySelectorAll('button')??[]].find(b=>b.textContent.trim()==='关闭')?.click()})()`)
 await sleep(250)
 const leftover = await (await fetch(`${apiBase}/api/logcat/keywords`)).json()
 let removed = 0
@@ -2503,7 +2531,9 @@ if (!hasSelectedDevice) {
     const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim().includes('开始监听'))
     if (b && !b.disabled) b.click()
     return 'OK' })()`)
-  await sleep(2500)
+// 首轮是**全量 dump**：设备缓冲 6.8 万行时实测约 3.7s（后续 -T 增量只有 0.4s）。
+// 原来等 2500ms 是按当年 1 万多行缓冲定的，缓冲涨上来后首轮必然等不到。
+await sleep(6000)
   const listening = await ev(`document.body.innerText.includes('监听中')`)
   check('★ 点「开始监听」后进入监听中', listening === true, String(listening))
 

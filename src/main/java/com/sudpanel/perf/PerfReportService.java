@@ -51,6 +51,9 @@ public class PerfReportService {
      * 提前结算（EARLY_SETTLE）保持它自己的判定/证据列。旧版把 AI_ROOM 错并进
      * 提前结算分支（展示「提前结算实际延迟」这种不相干内容），本次一并修正。
      */
+    @org.springframework.beans.factory.annotation.Autowired
+    private PerfTimelineStore wholeGame;
+
     public String html(long runId, long gameId) {
         Map<String, Object> run = repo.getRun(runId);
         if (run == null) {
@@ -120,6 +123,8 @@ public class PerfReportService {
           .append(" &nbsp;|&nbsp; 有效圈 ").append(okCount).append(" / ").append(loops.size())
           .append("</div></div>");
 
+        if(wholeGame!=null)sb.append(PerfTimelineReport.render(wholeGame.view(runId,gameId,null,null,false)));
+
         // 「不合格就提示跑对照」（2026-10-12 需求 #88）：判到疑似持续增长时，
         // 在报告最上方给一句**可执行的下一步**。
         // 为什么放在最上面：读报告的人第一眼要的是「那我现在该干什么」，
@@ -148,7 +153,7 @@ public class PerfReportService {
             appendEarlyTrend(sb, loops);
             appendLoopTable(sb, loops, false);
         } else {
-            appendStats(sb, loops, checks);
+            appendStats(sb, loops, checks, repo.plan(runId));
             appendChecks(sb, checks);
         appendMemDimensionTrends(sb, loops);
         appendCpuTrends(sb, loops,repo.plan(runId));
@@ -156,7 +161,7 @@ public class PerfReportService {
             appendNormalTrends(sb, loops);
             appendGrowthCurves(sb, loops);
             appendLoopTable(sb, loops, true);
-            appendLoopCurves(sb, loops);
+            if (wholeGame == null) appendLoopCurves(sb, loops);
         }
         sb.append(runContextCard(runId)).append(qualityCard(loops)).append(stepEvidenceCard(runId,gameId,loops,stepSummaries)).append("</div></body></html>");
         return PerfReportPrivacy.redact(sb.toString(),repo.plan(runId));
@@ -498,7 +503,7 @@ public class PerfReportService {
           .append("<span style='color:#f43f5e;white-space:nowrap'>— — 阈值 ").append(fmt(threshold))
           .append("%</span></div>");
         sb.append(memChart(1050, 290, List.of(avg, peak), List.of("#0284c7", "#a855f7"),
-                yMax, loopNos, true, threshold, "阈值 " + fmt(threshold) + "%"));
+                yMax, loopNos, true, sys ? threshold : null, sys ? "阈值 " + fmt(threshold) + "%" : null, null, null, "%"));
         sb.append("<div class='small'>")
           .append(over ? "有圈次的均值超过阈值 —— 结论见「自动判定」里的 CPU 占用项。"
                        : "全部圈次的均值都在阈值以内。")
@@ -624,6 +629,12 @@ public class PerfReportService {
     private static String memChart(int w, int h, List<List<Double>> series, List<String> colors,
                                    double yMax, List<Integer> loopNos, boolean showAxis,
                                    Double refValue, String refLabel, Integer markIdx, String markLabel) {
+        return memChart(w, h, series, colors, yMax, loopNos, showAxis, refValue, refLabel, markIdx, markLabel, "MB");
+    }
+
+    private static String memChart(int w, int h, List<List<Double>> series, List<String> colors,
+                                   double yMax, List<Integer> loopNos, boolean showAxis,
+                                   Double refValue, String refLabel, Integer markIdx, String markLabel, String unit) {
         int left = showAxis ? 54 : 8;
         int right = showAxis ? 14 : 8;
         int top = 10;
@@ -645,7 +656,7 @@ public class PerfReportService {
                  .append("' stroke='#e2e8f0' stroke-width='1'/>")
                  .append("<text x='").append(fmt(x0 - 6)).append("' y='").append(fmt(y + 4))
                  .append("' font-size='10' fill='#94a3b8' text-anchor='end'>")
-                 .append(Math.round(val)).append(" MB</text>");
+                 .append(Math.round(val)).append(" ").append(unit).append("</text>");
             }
         }
         for (int si = 0; si < series.size(); si++) {
@@ -923,7 +934,7 @@ public class PerfReportService {
 
     /** 概览卡（对齐控制面板）：内存增幅 / CPU 均值 / ws 线程 / 有效圈 + 圈统计 + 机器初判条。 */
     private void appendStats(StringBuilder sb, List<Map<String, Object>> loops,
-                             List<Map<String, Object>> checks) {
+                             List<Map<String, Object>> checks, PerfExecutionPlan plan) {
         List<Map<String, Object>> ok = loops.stream().filter(l -> "OK".equals(l.get("status"))).toList();
         // 内存增幅：首末有效圈的关后基线 PSS 相对变化（与控制面板同一算法）
         String memGrowth = "—";
@@ -935,11 +946,12 @@ public class PerfReportService {
             }
         }
         // CPU 均值（有效圈单核口径平均）与 ws 线程区间（局内峰值 min~max）
+        boolean systemCpu = ok.stream().anyMatch(l -> l.get("cpuAvgSys") != null);
         double cpuSum = 0;
         int cpuN = 0;
         Integer wsMin = null, wsMax = null;
         for (Map<String, Object> l : ok) {
-            Double c = num(l.get("cpuAvg"));
+            Double c = num(l.get(systemCpu ? "cpuAvgSys" : "cpuAvg"));
             if (c != null) {
                 cpuSum += c;
                 cpuN++;
@@ -956,7 +968,9 @@ public class PerfReportService {
 
         sb.append("<div class='card'><h2>概览</h2><div class='stats'>");
         statCard(sb, "内存增幅", memGrowth, "首末圈基线 PSS", checkVerdict(checks, 1));
-        statCard(sb, "CPU 均值", cpuAvgAll, "阈值 60%", checkVerdict(checks, 4));
+        statCard(sb, systemCpu ? "CPU 均值（整机）" : "CPU 均值（单核）", cpuAvgAll,
+                systemCpu ? "整机阈值 " + fmt(plan == null ? props.perfCpuThreshold() : plan.judgeProperties(props).perfCpuThreshold()) + "%"
+                        : "缺少核数，仅供参考，不能直接比较整机阈值", checkVerdict(checks, 4));
         statCard(sb, "ws 线程", wsRange, "局内区间", checkVerdict(checks, 3));
         statCard(sb, "有效圈", ok.size() + "/" + loops.size(),
                 (loops.size() - ok.size()) + " 圈无效", null);

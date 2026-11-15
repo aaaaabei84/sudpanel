@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { SecretValueInput } from './secret-value-input'
+import { NativeSelect } from '@/components/ui/native-select'
 
 type Secret = { id: string; name: string; kind: string; reference: string; enabled: boolean }
 export function SecretManager({ envId }: { envId: number }) {
@@ -41,7 +42,7 @@ export function SecretManager({ envId }: { envId: number }) {
       {error && <p role="alert" className="break-words text-xs text-red-600">{error}</p>}
       <div className="space-y-2 rounded border p-3">
         <Input aria-label="秘密名称" placeholder="名称（不填秘密值）" maxLength={100} disabled={busy} value={name} onChange={e => setName(e.target.value)} />
-        <select aria-label="秘密来源" className="h-9 w-full rounded border bg-background px-2" value={kind} disabled={busy} onChange={e => { setKind(e.target.value); setValue(''); setService(''); setAccount('') }}><option value="VAULT">本机加密库</option><option value="KEYCHAIN">已有 macOS Keychain 密码</option></select>
+        <NativeSelect aria-label="秘密来源" className="h-9 w-full rounded border bg-background/70 backdrop-blur-md px-2" value={kind} disabled={busy} onChange={e => { setKind(e.target.value); setValue(''); setService(''); setAccount('') }}><option value="VAULT">本机加密库</option><option value="KEYCHAIN">已有 macOS Keychain 密码</option></NativeSelect>
         {kind === 'VAULT' ? <SecretValueInput aria-label="新秘密值" placeholder="秘密值，仅保存时发送到本机" disabled={busy} value={value} onChange={setValue} /> : <><Input aria-label="Keychain服务" placeholder="已有项的服务名称" disabled={busy} value={service} onChange={e => setService(e.target.value)} /><Input aria-label="Keychain账号" placeholder="已有项的账号" disabled={busy} value={account} onChange={e => setAccount(e.target.value)} /></>}
         <Button type="button" size="sm" disabled={busy || !name.trim() || (kind === 'VAULT' ? !value : !service.trim() || !account.trim())} onClick={() => void change()}>创建引用并保存</Button>
       </div>

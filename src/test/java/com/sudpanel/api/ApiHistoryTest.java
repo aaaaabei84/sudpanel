@@ -165,6 +165,7 @@ class ApiHistoryTest {
         jdbc.update("UPDATE api_exec SET reason=? WHERE id=?", "bad < & \" \u0000 fixture", fail.id());
         execution(batch.id(), 1L, "error", null, "ERROR", 30L, null, metadata(1));
         execution(batch.id(), 1L, "skip", null, "SKIP", 0L, null, metadata(1));
+        repo.finishBatch(batch.id(), "DONE");
         String xml = history.exportJunit(batch.id(), false);
         var factory = javax.xml.parsers.DocumentBuilderFactory.newInstance(); factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         var doc = factory.newDocumentBuilder().parse(new java.io.ByteArrayInputStream(xml.getBytes(java.nio.charset.StandardCharsets.UTF_8)));

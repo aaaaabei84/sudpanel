@@ -57,6 +57,15 @@ class PerfJudgeAttributionTest {
         return m;
     }
 
+    @Test void uncertainAttributionCannotBePassed() {
+        var loops = new ArrayList<Map<String,Object>>();
+        int[] noisy = {100000, 500000, 110000, 510000, 120000, 520000};
+        for(int i=0;i<noisy.length;i++) loops.add(loop(i+1, 600000+i*1000, noisy[i]));
+        var attribution=judge().judgeNormal(loops,null).stream().filter(c->c.checkNo()==6).findFirst().orElseThrow();
+        assertThat(attribution.evidence()).contains("拟合度不足");
+        assertThat(attribution.verdict()).isEqualTo(PerfJudge.Verdict.N_A);
+    }
+
     /** 合成序列：Native 每圈线性增长，其余分项持平。 */
     private static List<Map<String, Object>> nativeGrowing(int loops, long stepKb) {
         List<Map<String, Object>> out = new ArrayList<>();

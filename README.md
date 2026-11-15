@@ -4,11 +4,14 @@
 
 本仓库用于个人作品展示和源码查阅，原创代码保留权利，暂不授予 MIT 或其他开源使用许可。第三方组件仍遵循各自许可，详见文末说明。
 
+当前公开源码版本为 **1.21.08-public.1**，对应 SudPanel 1.21.08。
+
 ## 主要功能
 
 - **状态上报检查**：支持游戏到 App、App 到游戏两种方向；按测试点过滤日志、检查字段与预期，支持人工触发和配置后的自动点击。
-- **接口测试**：请求编辑、变量与环境、签名、响应体断言、响应提取、顺序执行、前后置脚本、JSON Schema 校验，以及历史结果对比。
-- **性能测试**：通过配置的操作或接口编排测试流程，采集 PSS、CPU、线程等指标，展示跨轮趋势、逐秒曲线与阶段变化，辅助排查异常。
+- **接口测试**：请求编辑、变量与环境、签名、响应体断言、响应提取、顺序执行、前后置脚本、JSON Schema 校验，以及历史结果对比。场景步骤支持复制用例并单独修改断言。性能测试和 UI 显隐各自管理接口模板与环境。
+- **UI 显隐检查**：对同一游戏分别采集正常与隐藏配置的日志和截图。可核对配置字段，并由测试人员对照画面判断按钮、标识或结算页是否符合预期。大厅与对局的设置入口可分别标定。
+- **性能测试**：通过配置的操作或接口编排测试流程，采集 PSS、CPU、线程等指标，按整场时间查看曲线，支持按小时、分钟下钻。CPU 持续异常时自动保留繁忙线程，独立实时监测支持记录恢复与导出。
 - **结果与日志**：日志关键词、正则与 Tag/PID 过滤；导出 HTML/PDF 分析报告、CSV 样本和执行证据。
 - **本地数据管理**：保存配置与历史，支持数据导出、备份和接口配置导入。完整数据迁移代码保留，但“整包一键导入并自动重启”依赖原生安装包，在本次 JAR 发行中不可用。
 
@@ -18,7 +21,7 @@
 
 ```bash
 bash scripts/build.sh
-java -jar target/sud-report-panel-1.12.7-public.1.jar
+java -jar target/sud-report-panel-1.21.08-public.1.jar
 ```
 
 浏览器打开 **http://127.0.0.1:18890**。构建先生成前端资源，再执行后端测试并打包。构建不会复制本机数据库、Android SDK 或业务配置。
@@ -27,17 +30,19 @@ java -jar target/sud-report-panel-1.12.7-public.1.jar
 
 ```bash
 SUDPANEL_DATA_DIR="$PWD/.local-data" SUDPANEL_PORT=18891 \
-  java -jar target/sud-report-panel-1.12.7-public.1.jar
+  java -jar target/sud-report-panel-1.21.08-public.1.jar
 ```
 
 默认禁用 ADB。只查看界面、配置接口用例无需手机；启用设备相关功能时，单独安装 Android SDK Platform Tools，并显式设置路径：
 
 ```bash
 SUDPANEL_ADB_PATH="/path/to/platform-tools/adb" \
-  java -jar target/sud-report-panel-1.12.7-public.1.jar
+  java -jar target/sud-report-panel-1.21.08-public.1.jar
 ```
 
 启用后，界面会定期查询已连接设备。执行测试前需自行配置被测包名、控件定位、账号、地址及鉴权；源码不提供可访问真实业务的配置。控件映射格式见 `config/resource-ids.properties.example`，默认实际文件位置为 `~/.sudpanel-open/config/resource-ids.properties`。
+
+UI 显隐从同一配置目录下的 `ui-visibility.json` 读取使用者的设备、游戏入口和布局标定。`nativeControls.gameContainer` 和 `nativeControls.exitButton` 可填写自己宿主的资源名（`:id/` 后的部分），用于从已打开的大厅识别原生控件。大厅设置与对局设置在游戏标签中分别标定。
 
 PDF 导出需要本机安装兼容的 Chrome/Chromium；不安装时可使用 HTML/CSV。导出使用临时浏览器目录，不复用个人浏览器 profile。系统密钥链集成和脚本沙箱依赖 macOS。
 

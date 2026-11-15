@@ -47,13 +47,38 @@ public final class ApiPrivacy {
         }
         return copy(execution,raw.toString());
     }
+    /** Refresh only the display projection of old records; original stored evidence is never rewritten. */
+    public static ApiExec refreshDisplay(ApiExec execution, JdbcTemplate jdbc) {
+        JsonNode metadata=ApiHistoryCompare.parse(execution.metadata());
+        if(metadata==null || !metadata.isObject() || !metadata.has("safeDisplay")) return execution;
+        var values=inventory(execution,jdbc);headers(execution.reqHeaders(),values);headers(execution.respHeaders(),values);
+        ObjectNode raw=((ObjectNode)metadata).deepCopy();raw.remove("safeDisplay");
+        ObjectNode displayMetadata=raw.deepCopy();displayMetadata.remove("secretMask");
+        ObjectNode safe=JSON.valueToTree(execution);safe.remove("metadata");safe=(ObjectNode)mask(safe,values);
+        safe.set("metadata",mask(displayMetadata,values));raw.set("safeDisplay",safe);
+        return copy(execution,raw.toString());
+    }
     public static Set<String> inventory(ApiExec execution,JdbcTemplate jdbc) {
-        var values=new LinkedHashSet<String>();JsonNode meta=ApiHistoryCompare.parse(execution.metadata());
+        return inventory(execution.metadata(),jdbc);
+    }
+    private static Set<String> inventory(String metadata,JdbcTemplate jdbc) {
+        var values=new LinkedHashSet<String>();JsonNode meta=ApiHistoryCompare.parse(metadata);
         if(meta!=null && meta.has("secretMask")){
             var seal=meta.get("secretMask");try{var plain=new ApiPlanVault(jdbc).decrypt("exec-mask",seal.path("id").asText(),seal.path("sealed").asText());JsonNode list=JSON.readTree(plain);if(!list.isArray())throw new IllegalArgumentException();for(var value:list)add(values,value.asText());}
             catch(Exception e){throw new IllegalStateException("历史敏感标记不可读取，请恢复配对密钥后导出；不会降级为未遮罩报告",e);}
         }
         return values;
+    }
+    /** Refresh summary labels without loading bodies or persisting a replacement of historical evidence. */
+    static ApiExec summary(ApiExec e,String requestHeaders,String responseHeaders,String privateMetadata,JdbcTemplate jdbc) {
+        var values=inventory(privateMetadata,jdbc);headers(requestHeaders,values);headers(responseHeaders,values);
+        var metadata=ApiHistoryCompare.parse(e.metadata());
+        String safeMetadata=metadata==null?null:mask(metadata,values).toString();
+        var assertions=ApiHistoryCompare.parse(e.assertsResult());
+        String safeAssertions=assertions==null?null:mask(assertions,values).toString();
+        return new ApiExec(e.id(),e.batchId(),e.caseId(),replace(e.caseName(),values),e.roundNo(),e.seq(),e.method(),replace(e.url(),values),
+                e.httpStatus(),replace(e.respCode(),values),replace(e.codeMeaning(),values),e.verdict(),replace(e.reason(),values),e.elapsedMs(),
+                null,null,null,null,replace(e.error(),values),e.ts(),safeAssertions,safeMetadata);
     }
     /** Transient export input only; never persist the returned plain inventory. */
     public static ApiExec exportInput(ApiExec execution,JdbcTemplate jdbc) {
@@ -81,7 +106,7 @@ public final class ApiPrivacy {
         if(node.isArray()){var out=JSON.createArrayNode();node.forEach(v->out.add(mask(v,values)));return out;}return node.deepCopy();
     }
     public static boolean sensitive(String name){return name!=null&&SENSITIVE.matcher(name).matches();}
-    private static void headers(String text,Set<String> values){ApiHistoryCompare.headers(text).forEach((k,v)->{if(sensitive(k))for(String line:v.split("\\r?\\n")){add(values,line);int i=line.indexOf(' ');if(i>0)add(values,line.substring(i+1));if(k.equalsIgnoreCase("set-cookie")){try{java.net.HttpCookie.parse(line).forEach(cookie->add(values,cookie.getValue()));}catch(Exception ignored){}}else if(k.equalsIgnoreCase("cookie"))for(String pair:line.split(";")){int equals=pair.indexOf('=');if(equals>=0)add(values,pair.substring(equals+1).trim());}}});}
+    private static void headers(String text,Set<String> values){ApiHistoryCompare.headers(text).forEach((k,v)->{if(sensitive(k))for(String line:v.split("\\r?\\n")){add(values,line);int i=line.indexOf(' ');if(i>0)add(values,line.substring(i+1));if(k.equalsIgnoreCase("set-cookie")){try{for(String cookieLine : line.split(",\\s*(?=[!#$%&'*+.^_`|~0-9A-Za-z-]+=)")) java.net.HttpCookie.parse(cookieLine).forEach(cookie->add(values,cookie.getValue()));}catch(Exception ignored){}}else if(k.equalsIgnoreCase("cookie"))for(String pair:line.split(";")){int equals=pair.indexOf('=');if(equals>=0)add(values,pair.substring(equals+1).trim());}}});}
     private static void queryValues(String url,Set<String> values){if(url==null)return;int query=url.indexOf('?');if(query<0)return;String text=url.substring(query+1).split("#",2)[0];for(String pair:text.split("&")){int equals=pair.indexOf('=');if(equals>=0){String value=pair.substring(equals+1);add(values,value);try{add(values,java.net.URLDecoder.decode(value,java.nio.charset.StandardCharsets.UTF_8));}catch(Exception ignored){}}}}
 
     private static void collect(JsonNode node,Set<String> values,boolean all){if(node==null)return;if(node.isValueNode()){if(!node.isNull())add(values,node.asText());}else node.forEach(v->collect(v,values,all));}

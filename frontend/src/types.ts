@@ -97,7 +97,13 @@ export interface RunResults {
   results: HistoryResultItem[]
 }
 
+export interface WalkAction {
+  expectedPointId: number
+  expectedRevision: number
+}
+
 export interface WalkCurrent {
+  revision: number
   runId: number
   direction: string
   status: string
@@ -124,6 +130,7 @@ export interface StartRunResponse {
 }
 
 export interface TriggerResponse {
+  revision: number
   autoJudged: boolean
   result?: string
   matched?: string
@@ -281,12 +288,30 @@ export interface PerfSample {
 /** 进度里的 lastSample 是 PerfCollector.Sample（tsMillis 字段名不同） */
 export interface PerfLiveSample {
   tsMillis: number
-  pssKb?: number
-  rssKb?: number
-  cpuPercent?: number
+  pssKb?: number | null
+  rssKb?: number | null
+  cpuPercent?: number | null
+  cpuCores?: number | null
+  javaHeapKb?: number | null
+  nativeHeapKb?: number | null
+  graphicsKb?: number | null
+  codeKb?: number | null
+  privateOtherKb?: number | null
+  systemKb?: number | null
+  quality?: { offsetMs?: number | null; durationMs?: number | null } | null
   threadCount?: number
   wsThreadCount?: number
   netConn?: number
+}
+
+export interface PerfLiveWindow {
+  streamId: string
+  state: 'PREPARING' | 'SAMPLING' | 'FINISHED'
+  sampleIntervalMs: number
+  capacity: number
+  totalSamples: number
+  evictedSamples: number
+  samples: { index: number; sample: PerfLiveSample }[]
 }
 
 export interface PerfProgress {
@@ -701,9 +726,14 @@ export interface ApiCapabilities {
 }
 export interface ApiResponseField { path: string; type: string; valueJson: string | null; preview: string; selectable?: boolean; truncated?: boolean }
 export interface ApiResponseInspection { validJson: boolean; fields: ApiResponseField[]; error?: string | null; truncated?: boolean }
+export type ApiCaseSnapshot = Omit<ApiCase, 'id'> & { id: number | null }
 export interface ApiScenarioStep {
-  key: string; name: string; caseId: number; envId: number | null
+  key: string; name: string; caseId: number | null; envId: number | null
   onFailure: 'STOP' | 'CONTINUE'; independent?: boolean; cleanup: boolean; extractors: ApiExtractor[]
   delayMs?: number | null; poll?: { maxAttempts: number; intervalMs: number; timeoutMs: number; untilAsserts: string } | null
+  /** 场景私有模板；caseId 只用于追溯来源，旧场景缺省仍兼容。 */
+  caseSnapshot?: ApiCaseSnapshot | null
+  /** 清理步骤缺省在末尾兜底；false 按原位普通步骤策略执行，不再末尾重发。 */
+  cleanupAtEnd?: boolean | null
 }
 export interface ApiScenario { id: number; name: string; steps: ApiScenarioStep[] }

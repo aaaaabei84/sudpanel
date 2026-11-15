@@ -1,6 +1,7 @@
 package com.sudpanel.logcat;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import com.sudpanel.logcat.LogcatKeywordRepository.Keyword;
+import com.sudpanel.web.LogcatController;
+import com.sudpanel.web.GlobalExceptionHandler;
+import com.sudpanel.config.AppProperties;
+import static org.mockito.Mockito.mock;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 /**
  * 过滤关键字库的单测（2026-10-06，需求 #66）。
@@ -137,5 +145,79 @@ class LogcatKeywordRepositoryTest {
         assertThat(repo.list()).extracting(Keyword::keyword).containsExactly("b");
         assertThat(repo.delete(a.id())).isFalse();
         assertThat(repo.delete(9999)).isFalse();
+    }
+
+    @Test
+    void editsKeywordAndNoteWithoutChangingIdentityOrOtherRows() {
+        var repo = repo();
+        var first = repo.save("before", "old");
+        var other = repo.save("other", "untouched");
+        var edited = repo.update(first.id(), " after ", "new\r\nnote");
+        assertThat(edited).isEqualTo(new Keyword(first.id(), "after", "new note"));
+        assertThat(repo.list()).containsExactly(edited, other);
+    }
+
+    @Test
+    void duplicateOrBlankRenameCannotMergeOrRemoveSavedRows() {
+        var repo = repo();
+        var first = repo.save("first", "one");
+        var second = repo.save("second", "two");
+        assertThatThrownBy(() -> repo.update(first.id(), "second", "bad")).hasMessageContaining("已存在");
+        assertThatThrownBy(() -> repo.update(first.id(), "  ", "bad")).hasMessageContaining("不能为空");
+        assertThatThrownBy(() -> repo.update(first.id(), "x".repeat(201), "bad")).hasMessageContaining("200");
+        assertThat(repo.list()).containsExactly(first, second);
+    }
+
+    @Test
+    void editingMissingIdentityDoesNotCreateAnotherKeyword() {
+        var repo = repo();
+        assertThatThrownBy(() -> repo.update(12345, "new", "note")).hasMessageContaining("不存在");
+        assertThat(repo.list()).isEmpty();
+    }
+
+    @Test void createOnlyRejectsDuplicateWithoutOverwritingItsNoteOrTruncatingKeyword() {
+        var repo = repo();
+        var first = repo.create("  immutable  ", "original note");
+        assertThatThrownBy(() -> repo.create("immutable", "must not overwrite"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("已存在");
+        assertThatThrownBy(() -> repo.create("x".repeat(201), "note"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("200");
+        assertThatThrownBy(() -> repo.create(null, "note")).hasMessageContaining("不能为空");
+        assertThat(repo.list()).containsExactly(first);
+        assertThat(repo.save("immutable", "legacy upsert").id()).isEqualTo(first.id());
+        assertThat(repo.list().getFirst().note()).isEqualTo("legacy upsert");
+    }
+
+    @Test void atomicRenameRejectsExistingNameWithReadableErrorAndKeepsBothRows() {
+        var repo = repo();
+        var first = repo.create("first", "one");
+        var second = repo.create("second", "two");
+        assertThatThrownBy(() -> repo.update(first.id(), "second", "lost"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("已存在");
+        assertThat(repo.list()).containsExactly(first, second);
+        assertThat(repo.update(first.id(), "first", "changed").id()).isEqualTo(first.id());
+    }
+
+    @Test void createOnlyHttpContractCoexistsWithLegacyUpsertAndNeverMergesRename() throws Exception {
+        var repo = repo();
+        var mvc = MockMvcBuilders.standaloneSetup(new LogcatController(null, mock(AppProperties.class), repo))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        mvc.perform(post("/api/logcat/keywords").contentType("application/json")
+                .content("{\"keyword\":\"alpha\",\"note\":\"original\",\"createOnly\":true}"))
+                .andExpect(status().isOk());
+        long id = repo.list().getFirst().id();
+        mvc.perform(post("/api/logcat/keywords").contentType("application/json")
+                .content("{\"keyword\":\"alpha\",\"note\":\"lost\",\"createOnly\":true}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("该关键字已存在，请编辑已有条目"));
+        assertThat(repo.list().getFirst()).isEqualTo(new Keyword(id, "alpha", "original"));
+        mvc.perform(post("/api/logcat/keywords").contentType("application/json")
+                .content("{\"keyword\":\"alpha\",\"note\":\"legacy\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.item.id").value((int) id));
+        assertThat(repo.list().getFirst().note()).isEqualTo("legacy");
+        repo.create("beta", "keep");
+        mvc.perform(put("/api/logcat/keywords/" + id).contentType("application/json")
+                .content("{\"keyword\":\"beta\",\"note\":\"lost\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("该关键字已存在，请编辑已有条目"));
+        assertThat(repo.list()).hasSize(2);
     }
 }

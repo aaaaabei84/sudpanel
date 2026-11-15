@@ -299,6 +299,9 @@ try {
     await click('[data-testid="scenario-create"]')
     await setValue('[aria-label="场景名称"]', 'UI-SCENARIO-'+suffix)
     for(const c of [scenarioFail,scenarioIndependent,scenarioCleanup]) {
+      // 2026-10-22：改成两级下拉（先分组、再用例），先按该用例所属分组选一次
+      const grp=(await api('/cases/'+c.id))?.groupId
+      await setValue('[aria-label="添加场景用例分组"]', grp==null?'ungrouped':String(grp))
       await setValue('[aria-label="添加场景用例"]', c.id)
       await clickText('添加步骤')
     }

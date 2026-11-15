@@ -1331,6 +1331,19 @@ public class PerfRepository {
                 """, runId, gameId, checkNo, checkName, verdict, evidence);
     }
 
+    /** 只更新机器列，保留人工复核及行身份；整组重算原子提交。 */
+    public void replaceMachineChecks(long runId, long gameId, List<PerfJudge.CheckOutcome> checks) {
+        var tx = new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
+        tx.executeWithoutResult(status -> {
+            for (var check : checks) {
+                int updated = jdbc.update("UPDATE perf_check_result SET check_name=?,verdict=?,evidence=? WHERE run_id=? AND game_id=? AND check_no=?",
+                        check.checkName(), check.verdict().name(), check.evidence(), runId, gameId, check.checkNo());
+                if (updated == 0) insertCheckResult(runId, gameId, check.checkNo(), check.checkName(), check.verdict().name(), check.evidence());
+            }
+        });
+    }
+
     /** 查某 run 某游戏的全部自动判定（按检测项编号升序），报告页展示用。 */
     public List<Map<String, Object>> checksOf(long runId, long gameId) {
         return jdbc.query(

@@ -4,7 +4,7 @@ import { SecretManager } from '@/components/apitest/secret-manager'
 import { BatchReplay } from '@/components/apitest/batch-replay'
 import { useDirtyGuard } from '@/lib/navigation-guard'
 import { replacePanelSelection } from '@/lib/navigation'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { toast } from 'sonner'
 import {
   BookOpen,
@@ -68,6 +68,8 @@ import { draftFingerprint } from '@/lib/draft-state'
 import { JsonBlock } from '@/components/json-block'
 import { VarInput } from '@/components/var-input'
 import { apiBatchExportUrl, apitestApi, req } from '@/lib/api'
+import { caseGroupActions } from '@/lib/case-group-actions'
+import { confirmAction } from '@/lib/confirm-action'
 import { cn } from '@/lib/utils'
 import { AssertionEditor } from '@/components/apitest/assertion-editor'
 import { ExecutionMetadata } from '@/components/apitest/execution-metadata'
@@ -99,6 +101,7 @@ import type {
   ApiVarItem,
   ApiVarSet,
 } from '@/types'
+import { NativeSelect } from '@/components/ui/native-select'
 
 function getMethodBadgeStyle(method: string) {
   const m = (method || '').toUpperCase()
@@ -717,6 +720,8 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
    * 也就不存在「弹窗关了计数还是旧的」这种错位。
    */
   const [casesOpen, setCasesOpen] = useState(false)
+  const [caseOpening, startCaseOpening] = useTransition()
+  const caseSearch = useRef<HTMLInputElement>(null)
 
   /**
    * 用例分组（需求 #48）。
@@ -732,6 +737,11 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
   const [newGroupOpen, setNewGroupOpen] = useState(false)
   const [newGroupName, setNewGroupName] = useState('')
   const [savingGroup, setSavingGroup] = useState(false)
+  const [markedGroups, setMarkedGroups] = useState<Set<number>>(new Set())
+  const [groupDeletePending, setGroupDeletePending] = useState<ApiCaseGroup[] | null>(null)
+  const [deletingGroups, setDeletingGroups] = useState(false)
+  const [ungroupedEnvId, setUngroupedEnvId] = useState<number | null | undefined>(undefined)
+  const [bindingGroupEnv, setBindingGroupEnv] = useState(false)
 
   // ---- 执行 ----
   const [syncResults, setSyncResults] = useState<ApiExec[]>([])
@@ -800,9 +810,15 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
   const [activeEnv, setActiveEnv] = useState(1)
   const [envNewOpen, setEnvNewOpen] = useState(false)
   const [envDraft, setEnvDraft] = useState('')
+  const [envRenameOpen, setEnvRenameOpen] = useState(false)
+  const [envNameDraft, setEnvNameDraft] = useState('')
+  const [envRenameError, setEnvRenameError] = useState('')
+  const [renamingEnv, setRenamingEnv] = useState(false)
+  const envRenameBusy = useRef(false)
   const [sign, setSign] = useState<ApiSignSetting | null>(null)
   const [vars, setVars] = useState<ApiVarSet>({ base: [], header: [], body: [] })
   const [envOpen, setEnvOpen] = useState(false)
+  const envTitle = useRef<HTMLHeadingElement>(null)
   const [envTab, setEnvTab] = useState<'vars' | 'sign'>('vars')
   const [savingEnv, setSavingEnv] = useState(false)
   const [varForm, setVarForm] = useState<ApiVarSet>({ base: [], header: [], body: [] })
@@ -826,6 +842,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
   const [envLoading, setEnvLoading] = useState(false)
   const [loadedEnv, setLoadedEnv] = useState<number | null>(null)
   const envSeq = useRef(0)
+  const committedEnv = useRef<number | null>(null)
   const secretSeq = useRef(0)
   const envReady = !envLoading && loadedEnv === activeEnv
 
@@ -843,10 +860,10 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
     if (nextId == null) setEnvOpen(false); else setActiveEnv(nextId)
   }
   const changeEnv = (nextId: number | null) => {
-    if (savingEnv || nextId === activeEnv) return
+    if (savingEnv || envRenameOpen || envRenameBusy.current || nextId === activeEnv) return
     if (envDirty) setEnvPending({ nextId }); else finishEnvNavigation(nextId, false)
   }
-  useDirtyGuard({ label: '环境设置', dirty: envDirty, locked: savingEnv, discard: () => finishEnvNavigation(null, false) })
+  useDirtyGuard({ label: '环境设置', dirty: envDirty, locked: savingEnv || envRenameOpen, discard: () => finishEnvNavigation(null, false) })
 
   const loadEnvs = useCallback(async () => {
     try {
@@ -863,10 +880,18 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
     setLoadedEnv(null)
     setSecretLoading(false)
     setSecretShown(false)
-    setSign(null)
-    setVars({ base: [], header: [], body: [] })
-    setVarForm({ base: [], header: [], body: [] })
-    setSignForm({ enabled: false, appId: '', appSecret: '', nonce: '', mgId: '' })
+    // 同环境刷新保留主页面已确认快照，防签名提示消失引起卡片和下方布局跳动。
+    if (committedEnv.current !== id) {
+      committedEnv.current = null
+      setSign(null)
+      setVars({ base: [], header: [], body: [] })
+      setVarForm({ base: [], header: [], body: [] })
+      setSignForm({ enabled: false, appId: '', appSecret: '', nonce: '', mgId: '' })
+    } else {
+      // 同环境重读期间保留表单行，避免「已有内容 → 空表 → 已有内容」。
+      // 明文密钥仍立即清除；envReady 在本次读取成功前继续禁止编辑和保存。
+      setSignForm(value => ({ ...value, appSecret: '' }))
+    }
     const [s, v] = await Promise.allSettled([apitestApi.sign(id), apitestApi.vars(id)])
     if (seq !== envSeq.current) return
     setEnvLoading(false)
@@ -875,6 +900,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
       toast.error('环境设置加载失败，请重新打开后重试')
       return
     }
+    committedEnv.current = id
     setSign(s.value)
     setVars(v.value)
     setVarForm({
@@ -955,7 +981,14 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
     }
   }, [])
   const loadCases = useCallback(() => readList('用例', () => apitestApi.cases(), setCases), [readList])
-  const loadGroups = useCallback(() => readList('分组', () => apitestApi.caseGroups(), setGroups), [readList])
+  const loadGroups = useCallback(() => readList('分组', async () => {
+    const [rows, binding] = await Promise.all([apitestApi.caseGroups(), caseGroupActions.ungroupedEnvironment()])
+    return { rows, binding }
+  }, ({ rows, binding }) => {
+    setGroups(rows)
+    setUngroupedEnvId(binding.envId)
+    setMarkedGroups(previous => new Set([...previous].filter(id => rows.some(group => group.id === id))))
+  }), [readList])
   const loadBatches = useCallback(() => readList('批次', () => apitestApi.batches(), setBatches), [readList])
   const loadCodes = useCallback(() => readList('返回码字典', () => apitestApi.codes(codeQuery || undefined, codeScope || undefined), setCodes), [readList, codeQuery, codeScope])
 
@@ -1053,12 +1086,13 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
   // ---- 环境设置 ----
 
   const openEnv = () => {
-    setVarForm({
+    const cached = envDrafts.current.get(activeEnv)
+    setVarForm(cached ? structuredClone(cached.vars) : {
       base: vars.base.map((v) => ({ ...v })),
       header: vars.header.map((v) => ({ ...v })),
       body: vars.body.map((v) => ({ ...v })),
     })
-    setSignForm({
+    setSignForm(cached ? { ...cached.sign, appSecret: '' } : {
       enabled: sign?.enabled ?? false,
       appId: sign?.appId ?? '',
       appSecret: '',
@@ -1114,6 +1148,47 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
     }
   }
 
+  const openEnvRename = () => {
+    const environment = envs?.find(e => e.id === activeEnv)
+    if (!environment || savingEnv || envRenameBusy.current) return
+    setEnvNewOpen(false)
+    setEnvNameDraft(environment.name)
+    setEnvRenameError('')
+    setEnvRenameOpen(true)
+  }
+
+  const renameEnvironment = async () => {
+    if (!envRenameOpen || envRenameBusy.current) return
+    const name = envNameDraft.trim()
+    if (!name || name.length > 60) {
+      setEnvRenameError('环境名需填写 1–60 个字符')
+      return
+    }
+    if (envs?.some(e => e.id !== activeEnv && e.name === name)) {
+      setEnvRenameError(`已经有叫「${name}」的环境了`)
+      return
+    }
+    if (envs?.find(e => e.id === activeEnv)?.name === name) {
+      setEnvRenameOpen(false)
+      return
+    }
+    // 只改名称，不重载变量/签名；当前尚未保存的配置草稿应继续保留。
+    envRenameBusy.current = true
+    setRenamingEnv(true)
+    setEnvRenameError('')
+    try {
+      const saved = await apitestApi.renameEnv(activeEnv, name)
+      setEnvs(current => current?.map(e => e.id === saved.id ? saved : e) ?? current)
+      setEnvRenameOpen(false)
+      toast.success(`环境已重命名为「${saved.name}」`)
+    } catch (e) {
+      setEnvRenameError(`重命名失败：${(e as Error).message}`)
+    } finally {
+      envRenameBusy.current = false
+      setRenamingEnv(false)
+    }
+  }
+
   /** 复制环境：变量与签名一起复制。换环境最常用的动作就是「拿一套改几个值」。 */
   const duplicateEnv = async () => {
     try {
@@ -1128,8 +1203,8 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
 
   /** 删除环境：变量与签名一并删；引用它的用例分组回到默认环境。默认环境不可删。 */
   const removeEnv = async (id: number, name: string) => {
-    if (!window.confirm(
-      `删除环境「${name}」？其中的变量与签名会一并删除；绑定它的用例分组将回到默认环境。`)) return
+    if (!(await confirmAction(
+      `删除环境「${name}」？其中的变量与签名会一并删除；绑定它的用例分组将回到默认环境。`))) return
     try {
       await apitestApi.deleteEnv(id)
       envDrafts.current.delete(id)
@@ -1142,12 +1217,21 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
   }
 
   /** 把当前查看的用例分组绑定到某个环境（v1.10.7 #87）。 */
-  const bindGroupEnv = async (groupId: number, groupName: string, envId: number) => {
+  const bindGroupEnv = async (groupKey: string, envId: number | null) => {
+    if (bindingGroupEnv || groupKey === 'all') return
+    setBindingGroupEnv(true)
     try {
-      await apitestApi.renameCaseGroup(groupId, groupName, envId)
+      if (groupKey === 'none') {
+        const saved = await caseGroupActions.bindUngroupedEnvironment(envId)
+        setUngroupedEnvId(saved.envId)
+      } else {
+        await caseGroupActions.bindEnvironment(Number(groupKey), envId)
+      }
       await loadGroups()
     } catch (e) {
       toast.error(`绑定环境失败：${(e as Error).message}`)
+    } finally {
+      setBindingGroupEnv(false)
     }
   }
 
@@ -1158,7 +1242,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
    * 这种查不出原因的错位。密钥留空 = 不改动原来那个（后端按这个语义处理）。
    */
   const saveEnv = async () => {
-    if (!envReady || savingEnv) return
+    if (!envReady || savingEnv || envRenameOpen || envRenameBusy.current) return
     setSavingEnv(true)
     try {
       const { sign: savedSign, vars: savedVars } = await apitestApi.saveEnvironment(
@@ -1287,15 +1371,25 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
    * 但界面上仍要说清楚，否则「删分组」这四个字会被理解成「连用例一起删」。
    */
   const removeGroup = async (id: number, label: string, count: number) => {
-    const extra = count > 0 ? `，组内 ${count} 条用例会变成「未分组」（不会删除）` : ''
-    if (!window.confirm(`删除分组「${label}」${extra}？`)) return
+    const group = groups?.find(item => item.id === id)
+    if (group) setGroupDeletePending([{ ...group, name: label, caseCount: count }])
+  }
+
+  const deleteMarkedGroups = async () => {
+    if (!groupDeletePending?.length || deletingGroups) return
+    const ids = groupDeletePending.map(group => group.id)
+    setDeletingGroups(true)
     try {
-      await apitestApi.deleteCaseGroup(id)
+      const result = await caseGroupActions.deleteGroups(ids)
       await Promise.all([loadGroups(), loadCases()])
-      // 删掉的正是当前查看的组时，退回「全部」—— 否则会停在一个已不存在的分组上，列表空白
-      if (activeGroup === String(id)) setActiveGroup('all')
+      setMarkedGroups(previous => new Set([...previous].filter(id => !ids.includes(id))))
+      if (ids.includes(Number(activeGroup))) setActiveGroup('none')
+      setGroupDeletePending(null)
+      toast.success(`已删除 ${result.deleted} 个分组，组内用例已保留为未分组`)
     } catch (e) {
       toast.error(`删除分组失败：${(e as Error).message}`)
+    } finally {
+      setDeletingGroups(false)
     }
   }
 
@@ -1429,7 +1523,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
   const deletePicked = async () => {
     const ids = [...picked]
     if (ids.length === 0) return
-    if (!window.confirm(`确定删除勾选的 ${ids.length} 条用例？（历史执行记录会保留）`)) return
+    if (!(await confirmAction(`确定删除勾选的 ${ids.length} 条用例？（历史执行记录会保留）`))) return
     try {
       const r = await apitestApi.batchDeleteCases(ids)
       setOrderedPicked([])
@@ -1453,9 +1547,9 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
       ? '未分组'
       : (groups?.find((g) => String(g.id) === moveTarget)?.name ?? `#${moveTarget}`)
     const action = moveCopy ? '复制' : '移动'
-    if (!window.confirm(
+    if (!(await confirmAction(
       `确定把勾选的 ${ids.length} 条用例${action}到「${targetLabel}」？`
-      + (moveCopy ? '（原分组保留一份）' : '（原分组将不再保留）'))) {
+      + (moveCopy ? '（原分组保留一份）' : '（原分组将不再保留）')))) {
       return
     }
     try {
@@ -1530,7 +1624,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
       await req(`/api/apitest/batches/${activeBatchId}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: immediate ? 'IMMEDIATE' : 'AFTER_CURRENT' }) })
       // 这一条是「请求已收到、但还没停」，用户看不到任何变化，必须说一声；
       // 它不是成功提示，所以留着
-      toast.info(immediate ? '已请求取消当前请求，随后执行清理步骤；请核对服务器是否已经处理请求。' : '已请求停止：当前请求完成后停止普通步骤，并执行已配置的清理步骤')
+      toast.info(immediate ? '已请求取消当前请求，随后执行末尾兜底清理步骤；请核对服务器是否已经处理请求。' : '已请求停止：当前请求完成后停止普通步骤，并执行已配置的清理步骤')
     } catch (e) {
       toast.error(`停止失败：${(e as Error).message}`)
     }
@@ -1551,20 +1645,23 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
     }
   }, [initialBatchId])
 
-  const exportBatch = (id: number) => {
+  const exportBatch = async (id: number) => {
     // 导出前明确提醒一次：CSV 里含接口地址与响应内容，属于内部资料
     if (
-      !window.confirm(
+      !(await confirmAction(
         `导出的 CSV 含接口地址、请求结果等内容，属于内部资料，请勿外发。\n\n确定导出批次 #${id}？`,
-      )
+      ))
     ) {
       return
     }
-    window.open(apiBatchExportUrl(id), '_blank')
+    const link = document.createElement('a')
+    link.href = apiBatchExportUrl(id)
+    link.download = ''
+    link.click()
   }
 
   const deleteBatch = async (id: number) => {
-    if (!window.confirm(`删除批次 #${id} 及其全部执行记录？此操作不可恢复。`)) return
+    if (!(await confirmAction(`删除批次 #${id} 及其全部执行记录？此操作不可恢复。`))) return
     try {
       await apitestApi.deleteBatch(id)
       if (activeBatchRef.current === id) selectBatch(null)
@@ -1596,7 +1693,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
   }
 
   const removeCode = async (c: ApiCode) => {
-    if (!window.confirm(`删除自定义返回码 ${c.code}「${c.message}」？`)) return
+    if (!(await confirmAction(`删除自定义返回码 ${c.code}「${c.message}」？`))) return
     try {
       await apitestApi.deleteCode(c.id)
       await loadCodes()
@@ -1658,7 +1755,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
           // 选中数必须一眼看到：它决定「执行选中」会跑几条，
           // 而弹窗关掉之后页面上没有别的地方显示它
           <span className="shrink-0 rounded bg-secondary px-2 py-0.5 font-mono text-xs font-medium text-secondary-foreground">
-            已选 {picked.size}
+            {caseOpening ? '打开中…' : `已选 ${picked.size}`}
           </span>
         }
         footer={
@@ -1687,7 +1784,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
             </div>
           ) : null
         }
-        onClick={() => setCasesOpen(true)}
+        onClick={() => { if (!caseOpening) startCaseOpening(() => setCasesOpen(true)) }}
         className="max-w-xs"
       />
 
@@ -1698,7 +1795,9 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
         {/* 固定外壳（v1.10.6）：原来是「最大高度 90vh」，切到用例少的分组时内容撑不满、
             外壳跟着缩 —— 一眼看过去像弹窗闪了一下。改成固定高度 + 内部滚动，
             与环境设置弹窗同一套做法（那一个在 v1.9.3 已经这样改过）。 */}
-        <DialogContent className="flex h-[85vh] max-h-[92vh] flex-col gap-4 overflow-hidden border border-border/80 bg-background/95 backdrop-blur-xl shadow-2xl sm:max-w-6xl">
+        <DialogContent className="flex h-[85vh] max-h-[92vh] flex-col gap-4 overflow-hidden border border-border/80 bg-background/95 shadow-2xl sm:max-w-6xl"
+          data-testid="case-manager-dialog" data-glass-stack="preserve"
+          onOpenAutoFocus={event => { event.preventDefault(); caseSearch.current?.focus({ preventScroll: true }) }}>
           <DialogHeader className="flex-row flex-wrap items-center gap-2 space-y-0 pr-8">
             <DialogTitle className="mr-auto flex items-center gap-2">
               用例管理
@@ -1711,7 +1810,8 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
             <div className="relative">
               <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground transition-colors group-focus-within:text-primary" />
               <Input
-                className="h-8 w-56 rounded-md border-white/10 bg-background/40 backdrop-blur-md pl-8 pr-7 text-sm transition-all focus:border-primary/60 focus:bg-background/70 focus:ring-1 focus:ring-primary/30 shadow-xs"
+                className="h-8 w-56 rounded-md border-white/10 bg-background/40 pl-8 pr-7 text-sm transition-colors focus:border-primary/60 focus:bg-background/70 focus:ring-1 focus:ring-primary/30 shadow-xs"
+                ref={caseSearch}
                 placeholder="搜名称 / 地址 / 方法"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -1730,7 +1830,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
             <Button
               size="icon"
               variant="outline"
-              className="h-8 w-8 rounded-lg border-white/10 bg-background/40 backdrop-blur-md hover:border-primary/50 hover:bg-primary/10 transition-all shadow-xs"
+              className="h-8 w-8 rounded-lg border-white/10 bg-background/40 hover:border-primary/50 hover:bg-primary/10 transition-colors shadow-xs"
               title="重新拉取用例与分组"
               onClick={() => {
                 void loadCases()
@@ -1742,22 +1842,20 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
           </DialogHeader>
 
           {/* 当前分组的环境绑定 */}
-          {activeGroup !== 'all' && activeGroup !== 'none' && (
-            <div className="flex shrink-0 items-center justify-between rounded-xl border border-white/10 bg-card/40 backdrop-blur-xl px-3.5 py-2 shadow-xs transition-all">
+            <div data-testid="case-group-env-bar" className="flex h-[50px] shrink-0 items-center justify-between gap-3 rounded-xl border border-white/10 bg-card/40 px-3.5 py-2 shadow-xs">
               <div className="flex items-center gap-2">
                 <Globe className="h-4 w-4 text-primary/80" />
-                <span className="text-sm font-medium text-foreground/80">当前分组绑定的环境：</span>
+                <span className="text-sm font-medium text-foreground/80">{activeGroup === 'all' ? '执行环境' : '当前分组绑定的环境：'}</span>
               </div>
-              <select
-                className="h-8 rounded-lg border border-white/10 bg-background/50 backdrop-blur-md px-3 text-sm text-foreground shadow-xs transition-all cursor-pointer hover:border-primary/50 hover:bg-background/80 focus:border-primary/60 focus:bg-background/90 focus:ring-1 focus:ring-primary/30 outline-none"
+              {activeGroup === 'all' ? <span className="truncate text-sm text-muted-foreground">按各用例所属分组使用环境；请在具体分组中设置</span> : <NativeSelect
+                className="h-8 w-64 max-w-[55%] rounded-lg border border-white/10 bg-background/50 px-3 text-sm text-foreground shadow-xs transition-colors cursor-pointer hover:border-primary/50 hover:bg-background/80 focus:border-primary/60 focus:bg-background/90 focus:ring-1 focus:ring-primary/30 outline-none disabled:cursor-wait disabled:opacity-60"
                 value={String(
-                  (groups ?? []).find((g) => String(g.id) === activeGroup)?.envId ?? '',
+                  (activeGroup === 'none' ? ungroupedEnvId : (groups ?? []).find((g) => String(g.id) === activeGroup)?.envId) ?? '',
                 )}
+                disabled={bindingGroupEnv || groups == null || ungroupedEnvId === undefined}
                 onChange={(e) => {
-                  const g = (groups ?? []).find((x) => String(x.id) === activeGroup)
-                  if (!g || g.id == null) return
-                  const v = e.target.value === '' ? undefined : Number(e.target.value)
-                  void bindGroupEnv(g.id, g.name, v as number)
+                  const v = e.target.value === '' ? null : Number(e.target.value)
+                  void bindGroupEnv(activeGroup, v)
                 }}
                 data-testid="case-group-env"
               >
@@ -1767,9 +1865,8 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                     {e.name}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>}
             </div>
-          )}
 
           {/* 功能入口卡片行 */}
           <div className="grid shrink-0 gap-2 sm:grid-cols-2">
@@ -1786,7 +1883,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
               }
               onClick={openEnv}
               className={cn(
-                'rounded-xl border-white/10 bg-card/40 backdrop-blur-xl shadow-xs transition-all duration-200 hover:border-primary/50 hover:bg-card/70 hover:shadow-md',
+                'rounded-xl border-white/10 bg-card/40 shadow-xs transition-colors duration-200 hover:border-primary/50 hover:bg-card/70 hover:shadow-md',
                 sign?.enabled && !sign.ready && 'border-amber-500/50 bg-amber-500/10',
               )}
             />
@@ -1802,7 +1899,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                     }」`
               }
               onClick={openNew}
-              className="rounded-xl border-white/10 bg-card/40 backdrop-blur-xl shadow-xs transition-all duration-200 hover:border-primary/50 hover:bg-card/70 hover:shadow-md"
+              className="rounded-xl border-white/10 bg-card/40 shadow-xs transition-colors duration-200 hover:border-primary/50 hover:bg-card/70 hover:shadow-md"
             />
           </div>
 
@@ -1811,7 +1908,17 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
             {/* ---------- 左栏：分组导航栏 ---------- */}
             <div className="custom-dark-scrollbar flex min-h-0 flex-col gap-1.5 overflow-y-auto pr-0.5">
               <div className="flex items-center justify-between px-0.5">
-                <span className="text-sm font-semibold text-foreground/80">分组</span>
+                <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-foreground/80">
+                  <Checkbox aria-label="全选分组" data-testid="case-groups-select-all" disabled={!groups?.length || deletingGroups}
+                    checked={groups?.length && markedGroups.size === groups.length ? true : markedGroups.size ? 'indeterminate' : false}
+                    onCheckedChange={checked => setMarkedGroups(checked ? new Set((groups ?? []).map(group => group.id)) : new Set())} />
+                  分组
+                </label>
+                <Button size="sm" variant="ghost" className="h-7 px-1 text-xs text-red-500" data-testid="case-groups-delete-selected"
+                  disabled={markedGroups.size === 0 || deletingGroups}
+                  onClick={() => setGroupDeletePending((groups ?? []).filter(group => markedGroups.has(group.id)))}>
+                  删除选中{markedGroups.size ? ` (${markedGroups.size})` : ''}
+                </Button>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -1909,11 +2016,13 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                   return (
                     <div
                       key={g.key}
+                      data-liquid-option="case-group"
+                      data-current={active}
                       className={cn(
-                        'group/g relative flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-sm transition-all duration-150 transform-gpu shadow-xs',
+                        'group/g relative flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-sm transition-colors duration-150 shadow-xs',
                         active
-                          ? 'border-primary/60 bg-primary/10 font-semibold text-foreground shadow-sm backdrop-blur-xl ring-1 ring-primary/20'
-                          : 'border-white/5 bg-white/[0.025] hover:border-white/15 hover:bg-white/[0.07] backdrop-blur-md text-muted-foreground hover:text-foreground',
+                          ? 'border-primary/60 bg-primary/10 font-semibold text-foreground shadow-sm ring-1 ring-primary/20'
+                          : 'border-white/5 bg-white/[0.025] hover:border-white/15 hover:bg-white/[0.07] text-muted-foreground hover:text-foreground',
                       )}
                       onClick={() => setActiveGroup(g.key)}
                     >
@@ -1922,8 +2031,16 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                           'flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary transition-colors',
                           active && 'bg-primary/25 font-semibold',
                         )}
+                        onClick={g.id == null ? undefined : event => event.stopPropagation()}
                       >
-                        <Folder className="h-4 w-4" />
+                        {g.id == null ? <Folder className="h-4 w-4" /> : <Checkbox
+                          aria-label={`选择分组「${g.label}」`} data-testid={`case-group-pick-${g.id}`} disabled={deletingGroups}
+                          checked={markedGroups.has(g.id)} onCheckedChange={checked => setMarkedGroups(previous => {
+                            const next = new Set(previous)
+                            if (checked) next.add(g.id!)
+                            else next.delete(g.id!)
+                            return next
+                          })} />}
                       </div>
                       <span className="min-w-0 flex-1 truncate text-sm font-medium" title={g.label}>
                         {g.label}
@@ -1985,7 +2102,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
               {/* 批量操作条 */}
               <div
                 className={cn(
-                  'flex shrink-0 flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2 transition-all duration-150 backdrop-blur-xl shadow-xs',
+                  'flex shrink-0 flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2 transition-colors duration-150 shadow-xs',
                   picked.size > 0
                     ? 'border-primary/50 bg-primary/15 shadow-sm'
                     : 'border-white/10 bg-card/40',
@@ -1997,7 +2114,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                       把选中的 <b>{moveOpenCount}</b> 条用例
                     </span>
                     <Select value={moveTarget} onValueChange={setMoveTarget}>
-                      <SelectTrigger className="h-8 w-44 text-sm bg-background/80 backdrop-blur-md border-border/80" data-testid="case-move-target">
+                      <SelectTrigger className="h-8 w-44 text-sm bg-background/80 border-border/80" data-testid="case-move-target">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -2013,6 +2130,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                       <Button
                         size="sm"
                         variant={moveCopy ? 'default' : 'outline'}
+                        aria-pressed={moveCopy}
                         className="h-8 text-sm"
                         onClick={() => setMoveCopy(true)}
                       >
@@ -2021,6 +2139,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                       <Button
                         size="sm"
                         variant={moveCopy ? 'outline' : 'default'}
+                        aria-pressed={!moveCopy}
                         className="h-8 text-sm"
                         onClick={() => setMoveCopy(false)}
                       >
@@ -2107,8 +2226,8 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                   </>
                 )}
               </div>
-              <div className="custom-dark-scrollbar min-h-0 overflow-x-hidden overflow-y-auto px-0.5">
-                <div key={activeGroup} className="space-y-1.5 py-0.5 pr-9 animate-spring-pop">
+              <div className="custom-dark-scrollbar min-h-0 overflow-x-hidden overflow-y-auto px-0.5" aria-busy={cases == null}>
+                <div className="space-y-1.5 py-0.5 pr-9">
                   {cases == null ? (
                     <>
                       <Skeleton className="h-14 w-full" />
@@ -2129,13 +2248,15 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                     visibleCases.map((c) => (
                       <div
                         key={c.id}
+                        data-liquid-option="case-row"
+                        data-selected={picked.has(c.id)}
                         onClick={() => togglePick(c.id)}
                         className={cn(
-                          'group relative flex cursor-pointer items-start gap-3 rounded-xl border px-3.5 py-2.5 transition-all duration-150 transform-gpu will-change-transform',
-                          'origin-left hover:z-10 hover:scale-[1.03] hover:shadow-md select-none',
+                          'group relative flex cursor-pointer items-start gap-3 rounded-xl border px-3.5 py-2.5 transition-colors duration-150',
+                          'hover:shadow-md select-none',
                           picked.has(c.id)
-                            ? 'border-primary/60 bg-primary/10 shadow-xs backdrop-blur-xl ring-1 ring-primary/20'
-                            : 'border-white/8 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.07] backdrop-blur-xl shadow-xs',
+                            ? 'border-primary/60 bg-primary/10 shadow-xs ring-1 ring-primary/20'
+                            : 'border-white/8 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.07] shadow-xs',
                           !c.enabled && 'opacity-60',
                         )}
                       >
@@ -2200,7 +2321,6 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                             title="单条执行"
                             disabled={running}
                             onClick={() => {
-                              setOrderedPicked([c.id])
                               const seq = selectBatch(null)
                               setRunning(true)
                               void apitestApi.run([c.id]).then(r => {
@@ -2249,7 +2369,20 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <ScenarioManager cases={cases ?? []} envs={envs ?? []} groups={groups ?? []} pickedIds={orderedPicked} running={running} onRun={b => {
+      <Dialog open={groupDeletePending != null} onOpenChange={open => { if (!open && !deletingGroups) setGroupDeletePending(null) }}>
+        <DialogContent data-testid="case-groups-delete-dialog" showCloseButton={!deletingGroups}>
+          <DialogHeader><DialogTitle>删除 {groupDeletePending?.length ?? 0} 个分组？</DialogTitle></DialogHeader>
+          <p className="break-words text-sm">{groupDeletePending?.map(group => group.name).join('、')}</p>
+          <p className="text-sm text-muted-foreground">组内共 {groupDeletePending?.reduce((sum, group) => sum + group.caseCount, 0) ?? 0} 条用例会移到「未分组」，不会删除用例。未分组用例按未分组的环境设置执行。</p>
+          <DialogFooter>
+            <Button variant="outline" disabled={deletingGroups} onClick={() => setGroupDeletePending(null)}>取消</Button>
+            <Button variant="destructive" disabled={deletingGroups} onClick={() => void deleteMarkedGroups()} data-testid="case-groups-delete-confirm">
+              {deletingGroups ? '正在删除…' : '删除分组并保留用例'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <ScenarioManager cases={cases ?? []} envs={envs ?? []} groups={groups ?? []} ungroupedEnvId={ungroupedEnvId} pickedIds={orderedPicked} running={running} onRun={b => {
         if (!batchMounted.current) return
         const seq = selectBatch(b.id)
         setRunning(true)
@@ -2314,7 +2447,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
             )}
           </div>
 
-          <RunPlan ids={orderedPicked} cases={cases ?? []} groups={groups ?? []} envs={envs ?? []} disabled={running} onChange={setOrderedPicked} />
+          <RunPlan ids={orderedPicked} cases={cases ?? []} groups={groups ?? []} envs={envs ?? []} ungroupedEnvId={ungroupedEnvId} disabled={running} onChange={setOrderedPicked} />
 
           {batchProgressError && <div role="status" data-testid="batch-progress-error" className="rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-400">{batchMissing ? batchProgressError : `进度查询失败，将自动重试：${batchProgressError}。当前显示最后一次已知结果。`}</div>}
 
@@ -2538,7 +2671,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                             }`}
                       </td>
                       <td className="whitespace-nowrap px-2 py-1.5 font-mono text-xs">
-                        {b.caseIds.length} 条 × {b.repeatCount === -1 ? '∞' : b.repeatCount}
+                        已记录 {b.totalExecs} 项
                       </td>
                       <td className="whitespace-nowrap px-2 py-1.5 text-xs">
                         <span className="text-emerald-600 dark:text-emerald-400">{b.passCount}</span>
@@ -2913,15 +3046,25 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
         {/* v1.9.3：固定外壳高度 + 内部滚动 —— 切换「变量/签名」时弹窗外壳与顶部
             区域（标题 / 分段栏 / 环境基址）完全不动，只换中间内容区（使用者实拍反馈：
             原实现高度由内容决定，切签名时窗口突然变小，非常割裂）。 */}
-        <DialogContent className="flex h-[85vh] max-h-[92vh] flex-col gap-4 overflow-hidden sm:max-w-4xl">
+        <DialogContent className="flex h-[85vh] max-h-[92vh] flex-col gap-4 overflow-hidden sm:max-w-4xl"
+          data-testid="environment-dialog"
+          data-env-loading={envLoading && !savingEnv && !envPending && !envRenameOpen ? 'true' : undefined}
+          aria-busy={envLoading}
+          onOpenAutoFocus={event => { event.preventDefault(); envTitle.current?.focus({ preventScroll: true }) }}
+          showCloseButton={!envRenameOpen}
+          onEscapeKeyDown={event => {
+            if (!envRenameOpen) return
+            event.preventDefault()
+            if (!envRenameBusy.current) setEnvRenameOpen(false)
+          }}>
           <DialogHeader>
-            <DialogTitle>环境设置</DialogTitle>
+            <DialogTitle ref={envTitle} tabIndex={-1}>环境设置</DialogTitle>
           </DialogHeader>
 
           {envPending && <div role="alert" data-testid="env-unsaved-changes" className="space-y-2 rounded-md border border-amber-500/40 p-3 text-sm"><p>环境设置尚未保存。可保留当前会话中的草稿；已编辑的签名密钥关闭后需重新填写。</p><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => setEnvPending(null)}>继续编辑</Button><Button size="sm" variant="outline" onClick={() => finishEnvNavigation(envPending.nextId, false)}>放弃修改</Button><Button size="sm" onClick={() => finishEnvNavigation(envPending.nextId, true)}>保留草稿</Button></div></div>}
           {/* 环境卡片行（v1.10.7 #87）：一个环境 = 一套变量 + 一套签名。
               切卡片 = 换整套；复制沿用分组复制的序号规则；默认环境不可删（兜底用）。 */}
-          <fieldset disabled={savingEnv || envPending != null} className="shrink-0" data-testid="env-cards">
+          <fieldset disabled={savingEnv || envPending != null || envRenameOpen} className="shrink-0" data-testid="env-cards">
             <div className="mb-1 flex items-center justify-between">
               <span className="text-xs font-semibold text-muted-foreground">环境</span>
               {envNewOpen ? (
@@ -2951,6 +3094,18 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                 </div>
               ) : (
                 <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-1.5 text-xs"
+                    onClick={openEnvRename}
+                    disabled={!envs?.some(e => e.id === activeEnv)}
+                    data-testid="env-rename"
+                    title="重命名当前选中的环境"
+                  >
+                    <Pencil className="mr-0.5 h-3 w-3" />
+                    重命名
+                  </Button>
                   <Button
                     size="sm"
                     variant="ghost"
@@ -3009,12 +3164,36 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
             </div>
           </fieldset>
 
-          {/* 两块用分段切换而不是上下堆着：各自都是一整张表单，堆起来弹窗要高到滚半天 */}
-          {!envReady && <div role="status" className="text-xs text-muted-foreground">
-            {envLoading ? '正在加载当前环境…' : '环境未加载，请重新打开后重试'}
+          {envRenameOpen && <div className="shrink-0 space-y-2 rounded-md border p-3" data-testid="env-rename-editor">
+            <Label htmlFor="env-rename-name">当前环境名称</Label>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input id="env-rename-name" autoFocus maxLength={60} value={envNameDraft}
+                className="h-8 min-w-0 flex-1 text-sm" disabled={renamingEnv}
+                onChange={event => { setEnvNameDraft(event.target.value); setEnvRenameError('') }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                    event.preventDefault()
+                    void renameEnvironment()
+                  }
+                }}
+                data-testid="env-rename-input" />
+              <Button size="sm" onClick={() => void renameEnvironment()}
+                disabled={renamingEnv || !envNameDraft.trim()} data-testid="env-rename-save">
+                {renamingEnv ? '保存中…' : '保存名称'}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setEnvRenameOpen(false)}
+                disabled={renamingEnv} data-testid="env-rename-cancel">取消改名</Button>
+            </div>
+            <p className="text-xs text-muted-foreground">仅修改名称，变量、签名及分组绑定保持不变。</p>
+            {envRenameError && <p role="alert" className="text-xs text-red-500" data-testid="env-rename-error">{envRenameError}</p>}
           </div>}
-          <fieldset disabled={!envReady || savingEnv || envPending != null} className="contents">
-          {envs?.find(environment => environment.id === activeEnv) && <EnvironmentStrict environment={envs.find(environment => environment.id === activeEnv)!} disabled={!envReady || savingEnv || envPending != null} onSaved={() => void loadEnvs()} />}
+
+          {/* 两块用分段切换而不是上下堆着：各自都是一整张表单，堆起来弹窗要高到滚半天 */}
+          <div role="status" aria-live="polite" className="min-h-4 shrink-0 text-xs leading-4 text-muted-foreground">
+            {envReady ? '' : envLoading ? '正在加载当前环境…' : '环境未加载，请重新打开后重试'}
+          </div>
+          <fieldset data-env-read-lock disabled={!envReady || savingEnv || envPending != null || envRenameOpen} className="contents">
+          {envs?.find(environment => environment.id === activeEnv) && <EnvironmentStrict environment={envs.find(environment => environment.id === activeEnv)!} disabled={!envReady || savingEnv || envPending != null || envRenameOpen} onSaved={() => void loadEnvs()} />}
           <div className="flex gap-0.5 rounded-md border p-0.5">
             {(
               [
@@ -3025,6 +3204,8 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
               <button
                 key={k}
                 type="button"
+                data-liquid-option="environment-tab"
+                aria-pressed={envTab === k}
                 onClick={() => setEnvTab(k)}
                 className={cn(
                   'flex-1 rounded px-2 py-1 text-sm',
@@ -3181,10 +3362,10 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
 
           </fieldset>
           <DialogFooter>
-            <Button variant="outline" disabled={savingEnv || envPending != null} onClick={() => changeEnv(null)}>
+            <Button variant="outline" disabled={savingEnv || envPending != null || envRenameOpen} onClick={() => changeEnv(null)}>
               取消
             </Button>
-            <Button onClick={() => void saveEnv()} disabled={savingEnv || !envReady || envPending != null}>
+            <Button data-env-read-lock onClick={() => void saveEnv()} disabled={savingEnv || !envReady || envPending != null || envRenameOpen}>
               {savingEnv ? '保存中…' : '保存'}
             </Button>
           </DialogFooter>

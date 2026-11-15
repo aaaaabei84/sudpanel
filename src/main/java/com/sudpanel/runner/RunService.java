@@ -112,13 +112,14 @@ public class RunService {
     private final ButtonGroupRepository buttonGroups;
 
     // ---------- 运行期内部状态 ----------
-    // 内存中的运行态表：runId -> RunState（ConcurrentHashMap 保证并发安全，页面刷新后状态仍保留）
+    // 仅保留活动或落库未完成的运行态；结束且owner退出后移除，历史从SQLite读取。
     private final ConcurrentHashMap<Long, RunState> runs = new ConcurrentHashMap<>();
     // run id 生成器：AtomicLong 保证多线程并发创建 run 时 id 不重复
     private final AtomicLong idGen = new AtomicLong(1);
     // 后台线程池：apptomg 自动执行任务提交到这里异步运行（缓存线程池，任务多时自动扩线程）
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final AtomicInteger executionOwners = new AtomicInteger();
+    private final Object historyRetentionLock = new Object();
 
     /** STOPPED 只表示已申请停止；后台退出且落库收尾结束才释放执行权。 */
     public boolean hasExecutionOwner() {
@@ -306,6 +307,9 @@ public class RunService {
         public volatile int index = 0;           // 当前执行到的测试点下标（0 起）
         public volatile RunStatus status = RunStatus.RUNNING; // 运行状态，初始 RUNNING
         public final List<RunResult> results = new ArrayList<>(); // 已判定完成的测试点结果（按顺序追加）
+        public boolean terminalPersisted;
+        public volatile boolean executionOwned; // 后台或人工ADB请求真正退出前不可回收
+        public long revision; // 人工走查每次成功操作递增，拒绝旧页面和重复请求
         public volatile String pendingLog;       // mgtoapp 人工判定模式下暂存的日志片段（等待人工判定）
         public final Instant startedAt = Instant.now(); // 启动时间（对象创建时刻，内存态）
 
@@ -338,7 +342,7 @@ public class RunService {
     /**
      * 启动一次执行。pointIds 对 apptomg 与 mgtoapp 均生效（空/null 则全量）。返回 {runId, mode, total}。
      * 两条流程的统一入口。流程：查启用的测试点 → 组装顺序 → 分配 run id → 建内存态 + 落库 →
-     *       按方向分流：APPTOMG 提交后台线程自动跑，MGTOAPP 仅清日志等前端逐步驱动。
+     *       按方向分流：APPTOMG 提交后台线程自动跑，MGTOAPP 仅清日志等前端带测试点和修订号驱动。
      * @param direction    执行方向（APPTOMG=自动 / MGTOAPP=人工走查）
      * @param deviceSerial 目标设备序列号
      * @param pointIds     选中的测试点 id 列表（保持前端勾选顺序；null/空 = 全量）
@@ -384,12 +388,12 @@ public class RunService {
         Long groupId = direction == Direction.APPTOMG ? buttonGroupId : null;
         // 先建内存运行态并注册到 runs 表，后续轮询接口立即能查到
         RunState rs = new RunState(id, direction, deviceSerial, pts, groupId);
-        runs.put(id, rs);
         // 把选中的测试点 id 序列化成逗号分隔字符串落库（历史列表回显勾选用）
         String selIds = pts.stream().map(p -> String.valueOf(p.id())).collect(Collectors.joining(","));
         // 插入 test_run 主记录：初始状态 RUNNING，start_time 用内存态的开始时间
         jdbc.update("INSERT INTO test_run(id,direction,device,status,start_time,selected_point_ids) VALUES(?,?,?,?,?,?)",
                 id, direction.name(), deviceSerial, RunStatus.RUNNING.name(), rs.startedAt.toString(), selIds);
+        runs.put(id, rs);
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("runId", id);
@@ -397,17 +401,38 @@ public class RunService {
             // apptomg：全自动，提交到后台线程池执行，接口立即返回，前端轮询进度
             resp.put("mode", "auto");
             resp.put("total", pts.size());
+            rs.executionOwned = true;
             executionOwners.incrementAndGet();
             try {
                 executor.submit(() -> {
                     try { runApptomg(rs); }
-                    finally { executionOwners.decrementAndGet(); }
+                    finally {
+                        try {
+                            synchronized (rs) {
+                                if (rs.status == RunStatus.RUNNING) {
+                                    rs.status = RunStatus.ERROR;
+                                    rs.terminalPersisted = false;
+                                    jdbc.update("UPDATE test_run SET status=?, end_time=? WHERE id=?",
+                                            rs.status.name(), Instant.now().toString(), rs.id);
+                                    rs.terminalPersisted = true;
+                                }
+                            }
+                        } finally {
+                            try {
+                                synchronized (rs) { rs.executionOwned = false; retire(rs); }
+                            } finally { executionOwners.decrementAndGet(); }
+                        }
+                    }
                 });
             } catch (RuntimeException e) {
+                rs.executionOwned = false;
                 executionOwners.decrementAndGet();
                 rs.status = RunStatus.ERROR;
+                rs.terminalPersisted = false;
                 jdbc.update("UPDATE test_run SET status=?, end_time=? WHERE id=?",
                         RunStatus.ERROR.name(), Instant.now().toString(), rs.id);
+                rs.terminalPersisted = true;
+                retire(rs);
                 throw e;
             }
         } else {
@@ -415,19 +440,21 @@ public class RunService {
             // 后续由前端调用 trigger/skip/judge 一步步驱动
             resp.put("mode", "manual");
             resp.put("total", pts.size());
-            adb.logcatClear(deviceSerial);
-            // 勾选记录滚动淘汰：只保留最近 50 条（含本次），超出部分按 id 最旧的删掉，级联删 test_result 防孤儿数据
-            List<Long> stale = jdbc.query("""
-                    SELECT id FROM test_run
-                    WHERE direction = 'MGTOAPP'
-                    ORDER BY id DESC LIMIT -1 OFFSET 50
-                    """, (row, i) -> row.getLong("id"));
-            for (Long sid : stale) {
-                jdbc.update("DELETE FROM test_result WHERE run_id = ?", sid);
-                jdbc.update("DELETE FROM test_run WHERE id = ?", sid);
-            }
-            if (!stale.isEmpty()) {
-                log.info("MGTOAPP 勾选记录超 50 条，淘汰最旧 {} 条（run {}", stale.size(), stale);
+            rs.executionOwned = true;
+            executionOwners.incrementAndGet();
+            try {
+                adb.logcatClear(deviceSerial);
+                pruneManualHistory();
+            } catch (RuntimeException e) {
+                rs.status = RunStatus.ERROR;
+                rs.terminalPersisted = false;
+                jdbc.update("UPDATE test_run SET status=?, end_time=? WHERE id=?",
+                        rs.status.name(), Instant.now().toString(), rs.id);
+                rs.terminalPersisted = true;
+                throw e;
+            } finally {
+                rs.executionOwned = false;
+                try { retire(rs); } finally { executionOwners.decrementAndGet(); }
             }
         }
         return resp;
@@ -519,10 +546,15 @@ public class RunService {
      * @throws org.springframework.dao.EmptyResultDataAccessException run 不存在时（由上层转 404）
      */
     public Map<String, Object> runMeta(long runId) {
-        Map<String, Object> m = jdbc.queryForMap("""
-                SELECT id, direction, device, status, start_time, end_time, selected_point_ids
-                FROM test_run WHERE id = ?
-                """, runId);
+        Map<String, Object> m;
+        try {
+            m = jdbc.queryForMap("""
+                    SELECT id, direction, device, status, start_time, end_time, selected_point_ids
+                    FROM test_run WHERE id = ?
+                    """, runId);
+        } catch (org.springframework.dao.EmptyResultDataAccessException e) {
+            throw new java.util.NoSuchElementException("运行不存在: " + runId);
+        }
         // 与 listRuns 同口径：勾选 id 解析成 List<Long> 后换名，去掉原始逗号串字段
         Object sel = m.get("selected_point_ids");
         m.put("selectedPointIds", parseIds(sel == null ? null : sel.toString()));
@@ -596,20 +628,9 @@ public class RunService {
      * 对每个测试点的标准动作序列：
      *   清 logcat → 取 resource-id → 定位按钮坐标 → 点击（可多次）→
      *   等待 → 抓 logcat → 关键字过滤 → 命中=PASS，未命中/异常=FAIL → 落库。
-     * 定位坐标的优先级（v1.6 #26）：
-     *   ① 本 run 选中的「性能测试按钮坐标分组」命中该按钮 → 直接用标定坐标；
-     *   ② resource-ids.properties 配了 {@code @reuse:<key>} → 复用本轮已定位到的坐标
-     *      （对局内 dump 必失败，见 {@link #REUSE_PREFIX}）；
-     *   ③ 常规 dump 控件树定位。
-     * 单点失败不中断整体：任何异常都被捕获并记为 FAIL，继续下一个测试点。
-     * @param rs 本次运行的运行时状态（points 列表即待执行队列）
+     * 每次操作重新从控件树查唯一目标。分组点位兜底需同时满足前台应用与记录布局。
      */
     private void runApptomg(RunState rs) {
-        // 本轮已定位成功的坐标缓存：resourceKey -> 中心坐标 [x, y]。
-        // 只在本 run 内有效（不跨 run 持久化）——同一 run 内设备/页面状态连续，坐标可安全复用；
-        // 供配了 @reuse:<key> 的测试点取用。三种坐标来源（分组/复用/dump）都会写入，
-        // 这样 @reuse 无论上游走的是哪条路径都能取到值。
-        Map<String, int[]> located = new HashMap<>();
         // 复用的性能测试坐标分组（v1.6 #26）：开跑前一次性载入，循环里只查内存、不再查库
         Map<String, int[]> groupCoords = Map.of();
         String groupLabel = "未指定";
@@ -620,7 +641,7 @@ public class RunService {
                 groupLabel = String.valueOf(g.get("name"));
             }
             // 只记「分组名 + 已标定按钮数」，不记坐标数值（坐标属敏感信息，只允许留在本地库与 config/）
-            log.info("apptomg run#{} 复用坐标分组「{}」（已标定 {} 个按钮）：命中分组坐标的测试点不再 dump",
+            log.info("apptomg run#{} 复用坐标分组「{}」（已标定 {} 个按钮）：仅对未定位且布局一致的控件兜底",
                     rs.id, groupLabel, groupCoords.size());
         }
         try {
@@ -645,20 +666,14 @@ public class RunService {
                     // 注：v1.8 曾在这里加过"多步坐标序列"分支，服务于 apptomg 的「结束游戏」；
                     // v1.9 用户澄清该动作只能人手完成（点头像 → 弹窗选），测试点已挪到 mgtoapp 人工走查，
                     // 多步分支随之删除 —— apptomg 里不再有"平台点不动"的测试点。
-                    Resolved r = resolveButton(rs, p.resourceKey(), groupCoords, groupLabel, located);
-                    if (!r.ok()) {
-                        throw new IllegalStateException(r.failure());
-                    }
-                    int[] c = r.xy();
-                    // 三种来源都写进本轮缓存，供后续 @reuse:<key> 取用
-                    located.put(p.resourceKey(), c);
-                    // 常规 dump 定位时 note 为 null，保持"无备注"的原有语义
-                    note = r.note();
-                    // 点击（tapCount 指定连点次数，未配置则默认点 1 次）
-                    int taps = p.tapCount() > 0 ? p.tapCount() : 1;
-                    for (int k = 0; k < taps; k++) {
-                        adb.tap(rs.deviceSerial, c[0], c[1]);   // 点击按钮中心
-                        Thread.sleep(props.waitMs());           // 每次点击后等待，给界面/上报留时间
+                    // 显式多次点击逐次重新定位，页面变化后不复用旧位置。
+                    int taps=Math.max(1,p.tapCount());
+                    for(int k=0;k<taps;k++){
+                        if(rs.status==RunStatus.STOPPED)throw new IllegalStateException("运行已停止");
+                        Resolved target=resolveButton(rs,p.resourceKey(),groupCoords,groupLabel);
+                        if(!target.ok())throw new IllegalStateException(target.failure());
+                        note=target.note();adb.tap(rs.deviceSerial,target.xy()[0],target.xy()[1]);
+                        Thread.sleep(props.waitMs());
                     }
                     // ---- 第四步：抓日志并过滤关键字 ----
                     String dump = adb.logcatDump(rs.deviceSerial);
@@ -682,16 +697,20 @@ public class RunService {
                 rs.addResult(saveResult(rs, p, result, snippet, note, elapsed));
             }
             // 正常跑完所有测试点（且未被停止）→ 置为 COMPLETED
-            if (rs.status != RunStatus.STOPPED) {
-                rs.status = RunStatus.COMPLETED;
+            synchronized (rs) {
+                if (rs.status != RunStatus.STOPPED) rs.status = RunStatus.COMPLETED;
             }
         } catch (Exception e) {
             // 循环外的大异常（极少见，如 saveResult 数据库错误）→ 整个 run 标 ERROR
             rs.status = RunStatus.ERROR;
         } finally {
             // 无论正常/异常/被停止，最后都要落库收尾：更新状态与结束时间
-            jdbc.update("UPDATE test_run SET status=?, end_time=? WHERE id=?",
-                    rs.status.name(), Instant.now().toString(), rs.id);
+            synchronized (rs) {
+                rs.terminalPersisted = false;
+                jdbc.update("UPDATE test_run SET status=?, end_time=? WHERE id=?",
+                        rs.status.name(), Instant.now().toString(), rs.id);
+                rs.terminalPersisted = true;
+            }
         }
     }
 
@@ -708,69 +727,31 @@ public class RunService {
         }
     }
 
-    /**
-     * 解析一个按钮键对应的点击坐标。三级优先级（v1.6 #26 定序，优先级由用户确认为「分组优先」）：
-     * <ol>
-     *   <li>本 run 选中的性能测试坐标分组命中 → 直接用标定坐标，不 dump
-     *       （跨模块只维护一份坐标；对局内按钮本来也无法 dump）；</li>
-     *   <li>{@code resource-ids.properties} 里配了 {@code @reuse:<key>} → 取本 run 已定位到的坐标；</li>
-     *   <li>常规 dump 控件树 + 按 resource-id 查中心。</li>
-     * </ol>
-     *
-     * <p>抽成独立方法（而不是写在执行循环里）的原因：这是唯一一处"按钮键 → 可点坐标"的判定，
-     * 注释、优先级、报错文案都集中在一处，将来加坐标来源不必在循环里翻找。
-     *
-     * @param rs         本次运行态（取设备序列号与所用分组 id）
-     * @param resourceKey 要解析的按钮键
-     * @param groupCoords 本次 run 载入的分组坐标快照
-     * @param groupLabel  分组名（仅用于备注文案）
-     * @param located     本轮已定位坐标缓存（既读又写：@reuse 从它取，成功结果也写回它）
-     * @return 解析结果，永不为 null
-     */
+    /** 每次点击先读当前控件树，布局匹配的分组点位只作兜底。 */
     private Resolved resolveButton(RunState rs, String resourceKey,
-                                   Map<String, int[]> groupCoords, String groupLabel,
-                                   Map<String, int[]> located) {
-        // ① 分组坐标：把按钮键解析成 perf 侧的按钮 key（含别名），再查分组
-        String perfKey = ButtonGroupRepository.perfKeyFor(resourceKey);
-        if (perfKey != null) {
-            int[] fromGroup = groupCoords.get(perfKey);
-            if (fromGroup != null) {
-                return new Resolved(fromGroup, "复用分组「" + groupLabel + "」的「"
-                        + ButtonGroupRepository.labelOf(perfKey) + "」坐标", null);
+                                   Map<String, int[]> groupCoords, String groupLabel) {
+        String rid=resourceIds.getProperty(resourceKey,"").trim();
+        String alias=reuseSourceKey(rid);
+        String key=alias==null?resourceKey:alias;
+        if(alias!=null)rid=resourceIds.getProperty(alias,"").trim();
+        String pkg=resourceIds.getProperty("perf_package","").trim();
+        if(!pkg.isEmpty()&&!pkg.equals(adb.foregroundPackage(rs.deviceSerial)))
+            return new Resolved(null,null,"目标应用不在前台，停止点击");
+        if(!rid.isBlank() && reuseSourceKey(rid)==null){
+            var matches=locator.findByResourceId(adb.freshUiDump(rs.deviceSerial,java.util.UUID.randomUUID()),rid);
+            if(matches.size()>1)return new Resolved(null,null,"当前界面有多个同名控件，未点击");
+            if(matches.size()==1){
+                var n=matches.getFirst();return new Resolved(new int[]{n.x(),n.y()},"当前控件树",null);
             }
         }
-        // 走到这里 = 分组没覆盖该按钮，必须有 resource-id 兜底（dump 或 @reuse）。
-        // 校验放在这个位置（而不是最开始）：分组里已有坐标时压根不需要 dump，
-        // 此时再因「resource-id 未配」报错，等于强迫用户为本来无法 dump 的按钮补一条配置，纯属多余。
-        String rid = resourceIds.getProperty(resourceKey);
-        if (rid == null || rid.isBlank()) {
-            return new Resolved(null, null, rs.buttonGroupId == null
-                    ? "未配置 resource-id（见 config/resource-ids.properties）"
-                    : "所选坐标分组里没有该按钮，且未配置 resource-id（见 config/resource-ids.properties）");
+        String perfKey=ButtonGroupRepository.perfKeyFor(key);
+        int[] xy=perfKey==null?null:groupCoords.get(perfKey);
+        if(xy!=null && rs.buttonGroupId!=null && !pkg.isBlank()){
+            var layout=buttonGroups.layout("group:"+rs.buttonGroupId);
+            if(layout!=null && layout.matches(com.sudpanel.perf.PerfDeviceLayout.read(adb,rs.deviceSerial)))
+                return new Resolved(xy,"已匹配布局的分组："+groupLabel,null);
         }
-        String srcKey = reuseSourceKey(rid);
-        if (srcKey != null) {
-            // ② 坐标复用指令 → 完全不 dump，直接取本轮已缓存的坐标
-            if (srcKey.isEmpty()) {
-                return new Resolved(null, null, "坐标复用指令缺少被复用键，应写成 "
-                        + REUSE_PREFIX + "<被复用测试点的 resourceKey>");
-            }
-            int[] c = located.get(srcKey);
-            if (c == null) {
-                return new Resolved(null, null, "需复用 " + srcKey
-                        + " 的坐标，但本轮尚未成功定位到该按钮（确认它排在本测试点之前且执行成功）");
-            }
-            // 记下坐标来源，事后核对报告时能看出它是复用来的而非现算的
-            return new Resolved(c, "复用 " + srcKey + " 坐标", null);
-        }
-        // ③ 常规路径 —— dump 控件树，按 resource-id 查中心
-        int[] c = locator.locateCenter(adb.uiDump(rs.deviceSerial), rid);
-        if (c == null) {
-            // 控件树里没有这个 resource-id：按钮不在当前界面（可能已跳转/没加载出来）
-            return new Resolved(null, null, "控件树中未找到该 resource-id，按钮可能不在当前界面");
-        }
-        // note 为 null：保持"无备注"的原有语义
-        return new Resolved(c, null, null);
+        return new Resolved(null,null,"当前控件树未定位到唯一目标，且没有匹配本机布局的标定坐标");
     }
 
     /**
@@ -873,23 +854,27 @@ public class RunService {
      * @return 含 runId/direction/status/total/done/current/pendingLog 的视图 Map
      */
     public Map<String, Object> current(long runId) {
-        RunState rs = get(runId);
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("runId", rs.id);
-        m.put("direction", rs.direction.name());
-        m.put("status", rs.status.name());
-        m.put("total", rs.points.size());  // 总测试点数
-        m.put("done", rs.index);           // 已推进到的下标（≈已完成的点数）
-        if (rs.status == RunStatus.RUNNING) {
-            // 运行中：给出当前测试点详情（id/名称/关键字/判定模式等）和待判定的日志
-            m.put("current", pointMap(rs.points.get(rs.index)));
-            m.put("pendingLog", rs.pendingLog);
-        } else {
-            // 已结束：没有"当前测试点"概念，置 null 让前端走完成态渲染
-            m.put("current", null);
-            m.put("pendingLog", null);
+        RunState rs = runs.get(runId);
+        if (rs == null) return storedCurrent(runId);
+        synchronized (rs) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("runId", rs.id);
+            m.put("direction", rs.direction.name());
+            m.put("revision", rs.revision);
+            m.put("status", rs.status.name());
+            m.put("total", rs.points.size());  // 总测试点数
+            m.put("done", rs.index);           // 已推进到的下标（≈已完成的点数）
+            if (rs.status == RunStatus.RUNNING) {
+                // 运行中：给出当前测试点详情（id/名称/关键字/判定模式等）和待判定的日志
+                m.put("current", pointMap(rs.points.get(rs.index)));
+                m.put("pendingLog", rs.pendingLog);
+            } else {
+                // 已结束：没有"当前测试点"概念，置 null 让前端走完成态渲染
+                m.put("current", null);
+                m.put("pendingLog", null);
+            }
+            return m;
         }
-        return m;
     }
 
     /**
@@ -901,34 +886,47 @@ public class RunService {
      * @return autoJudged 是否已自动判定；result 自动判定结果（仅 autoJudged=true 时）；
      *         matched 本次命中的日志片段
      */
-    public Map<String, Object> trigger(long runId) {
-        RunState rs = get(runId);
-        ensureRunning(rs); // 已结束的 run 不允许再触发
-        TestPoint p = rs.points.get(rs.index); // 当前测试点
-        long t0 = System.currentTimeMillis();  // 计时：抓日志+过滤的耗时
-        // 抓取当前 logcat 并过滤出与关键字匹配的行（触发后游戏应已产生新上报日志）
-        List<String> hits = filter.filter(adb.logcatDump(rs.deviceSerial), p.keyword());
-        String snippet = String.join("\n", hits);
-        long elapsed = System.currentTimeMillis() - t0;
-        boolean hit = !hits.isEmpty(); // 是否命中关键字
+    public Map<String, Object> trigger(long runId, Long expectedPointId, Long expectedRevision) {
+        RunState rs = walkState(runId);
+        synchronized (rs) {
+            requireWalk(rs, expectedPointId, expectedRevision);
+            rs.executionOwned = true;
+            executionOwners.incrementAndGet();
+            try {
+                TestPoint p = rs.points.get(rs.index); // 当前测试点
+                // 新采集开始即废弃旧证据；失败也不能沿用上次日志及其判定修订。
+                rs.pendingLog = null;
+                if (!p.autoPass()) rs.revision++;
+                long t0 = System.currentTimeMillis();  // 计时：抓日志+过滤的耗时
+                // 抓取当前 logcat 并过滤出与关键字匹配的行（触发后游戏应已产生新上报日志）
+                List<String> hits = filter.filter(adb.logcatDump(rs.deviceSerial), p.keyword());
+                String snippet = String.join("\n", hits);
+                long elapsed = System.currentTimeMillis() - t0;
+                boolean hit = !hits.isEmpty(); // 是否命中关键字
 
-        Map<String, Object> resp = new LinkedHashMap<>();
-        if (p.autoPass()) {
-            // ---- 自动判定分支：无需人工介入，直接出结果并推进 ----
-            ResultStatus result = hit ? ResultStatus.PASS : ResultStatus.FAIL;
-            String note = hit ? "自动通过（命中关键字）" : "未命中关键字 " + p.keyword();
-            rs.addResult(saveResult(rs, p, result, snippet, note, elapsed)); // 落库 + 记入内存
-            resp.put("autoJudged", true);
-            resp.put("result", result.name());
-            resp.put("matched", snippet);
-            advance(rs); // 推进到下一个测试点（到底则完成 run）
-        } else {
-            // ---- 人工判定分支：先暂存日志，等前端调用 judge() 给结论 ----
-            rs.pendingLog = snippet; // 挂到运行态上，judge 时取用
-            resp.put("autoJudged", false);
-            resp.put("matched", snippet);
+                Map<String, Object> resp = new LinkedHashMap<>();
+                if (p.autoPass()) {
+                    // ---- 自动判定分支：无需人工介入，直接出结果并推进 ----
+                    ResultStatus result = hit ? ResultStatus.PASS : ResultStatus.FAIL;
+                    String note = hit ? "自动通过（命中关键字）" : "未命中关键字 " + p.keyword();
+                    rs.addResult(saveResult(rs, p, result, snippet, note, elapsed)); // 落库 + 记入内存
+                    resp.put("autoJudged", true);
+                    resp.put("result", result.name());
+                    resp.put("matched", snippet);
+                    advance(rs); // 推进到下一个测试点（到底则完成 run）
+                } else {
+                    // ---- 人工判定分支：先暂存日志，等前端调用 judge() 给结论 ----
+                    rs.pendingLog = snippet; // 挂到运行态上，judge 时取用
+                    resp.put("autoJudged", false);
+                    resp.put("matched", snippet);
+                }
+                resp.put("revision", rs.revision);
+                return resp;
+            } finally {
+                rs.executionOwned = false;
+                try { retire(rs); } finally { executionOwners.decrementAndGet(); }
+            }
         }
-        return resp;
     }
 
     /**
@@ -936,13 +934,22 @@ public class RunService {
      * 场景：该状态无法操作 / 人工判定为不适用。
      * @param runId 运行 id
      */
-    public void skip(long runId) {
-        RunState rs = get(runId);
-        ensureRunning(rs);
-        TestPoint p = rs.points.get(rs.index); // 当前测试点
-        // 落库一条 SKIP 记录：日志片段为空、备注"跳过"、耗时 0
-        rs.addResult(saveResult(rs, p, ResultStatus.SKIP, "", "跳过", 0));
-        advance(rs); // 推进到下一个
+    public void skip(long runId, Long expectedPointId, Long expectedRevision) {
+        RunState rs = walkState(runId);
+        synchronized (rs) {
+            requireWalk(rs, expectedPointId, expectedRevision);
+            rs.executionOwned = true;
+            executionOwners.incrementAndGet();
+            try {
+                TestPoint p = rs.points.get(rs.index); // 当前测试点
+                // 落库一条 SKIP 记录：日志片段为空、备注"跳过"、耗时 0
+                rs.addResult(saveResult(rs, p, ResultStatus.SKIP, "", "跳过", 0));
+                advance(rs); // 推进到下一个
+            } finally {
+                rs.executionOwned = false;
+                try { retire(rs); } finally { executionOwners.decrementAndGet(); }
+            }
+        }
     }
 
     /**
@@ -952,13 +959,23 @@ public class RunService {
      * @param result 人工判定结果（PASS/FAIL 等）
      * @param note   人工备注（作为判定依据说明）
      */
-    public void judge(long runId, ResultStatus result, String note) {
-        RunState rs = get(runId);
-        ensureRunning(rs);
-        TestPoint p = rs.points.get(rs.index); // 当前测试点
-        // 把人工结论 + 之前暂存的日志一起落库
-        rs.addResult(saveResult(rs, p, result, rs.pendingLog, note, 0));
-        advance(rs); // 推进到下一个
+    public void judge(long runId, ResultStatus result, String note, Long expectedPointId, Long expectedRevision) {
+        RunState rs = walkState(runId);
+        synchronized (rs) {
+            requireWalk(rs, expectedPointId, expectedRevision);
+            rs.executionOwned = true;
+            executionOwners.incrementAndGet();
+            try {
+                if (rs.pendingLog == null) throw walkConflict();
+                TestPoint p = rs.points.get(rs.index); // 当前测试点
+                // 把人工结论 + 之前暂存的日志一起落库
+                rs.addResult(saveResult(rs, p, result, rs.pendingLog, note, 0));
+                advance(rs); // 推进到下一个
+            } finally {
+                rs.executionOwned = false;
+                try { retire(rs); } finally { executionOwners.decrementAndGet(); }
+            }
+        }
     }
 
     /**
@@ -968,29 +985,95 @@ public class RunService {
      * @param runId 运行 id
      */
     public void stop(long runId) {
-        RunState rs = get(runId);
-        rs.status = RunStatus.STOPPED; // 内存态置 STOPPED（后台循环感知）
-        // 同步落库：状态 + 结束时间，保证刷新后历史列表仍显示"已停止"
-        jdbc.update("UPDATE test_run SET status=?, end_time=? WHERE id=?", RunStatus.STOPPED.name(),
-                Instant.now().toString(), rs.id);
+        RunState rs = runs.get(runId);
+        if (rs == null) { runMeta(runId); return; }
+        synchronized (rs) {
+            if (rs.status != RunStatus.RUNNING) return;
+            rs.status = RunStatus.STOPPED; // 内存态置 STOPPED（后台循环感知）
+            rs.revision++;
+            // 同步落库：状态 + 结束时间，保证刷新后历史列表仍显示"已停止"
+            rs.terminalPersisted = false;
+            jdbc.update("UPDATE test_run SET status=?, end_time=? WHERE id=?", RunStatus.STOPPED.name(),
+                    Instant.now().toString(), rs.id);
+            rs.terminalPersisted = true;
+            retire(rs);
+        }
     }
 
     /**
      * 汇总视图：返回 run 的全部判定结果（前端结果页渲染用）。
-     * results 用 new ArrayList<> 拷贝一份，避免前端遍历时与后台线程的 addResult 并发冲突。
+     * 活动态在同一锁中复制结果；结束态从SQLite读取，避免历史长期驻留堆内。
      * @param runId 运行 id
      * @return 含 runId/direction/device/status/total/results 的 Map
      */
     public Map<String, Object> summary(long runId) {
-        RunState rs = get(runId);
+        RunState rs = runs.get(runId);
+        if (rs != null) synchronized (rs) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("runId", rs.id);
+            m.put("direction", rs.direction.name());
+            m.put("device", rs.deviceSerial);
+            m.put("status", rs.status.name());
+            m.put("total", rs.points.size());
+            m.put("results", new ArrayList<>(rs.results));
+            return m;
+        }
+        Map<String, Object> meta = runMeta(runId);
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("runId", rs.id);
-        m.put("direction", rs.direction.name());
-        m.put("device", rs.deviceSerial);
-        m.put("status", rs.status.name());
-        m.put("total", rs.points.size());
-        m.put("results", new ArrayList<>(rs.results)); // 拷贝副本返回，保护内部列表
+        m.put("runId", runId);
+        m.put("direction", meta.get("direction"));
+        m.put("device", meta.get("device"));
+        m.put("status", meta.get("status"));
+        m.put("total", ((List<?>) meta.get("selectedPointIds")).size());
+        m.put("results", storedResults(runId).stream().map(r -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", r.id()); row.put("runId", runId); row.put("pointId", r.pointId());
+            row.put("stateName", r.stateName()); row.put("description", r.pointName());
+            row.put("direction", meta.get("direction")); row.put("result", r.result());
+            row.put("logSnippet", r.logSnippet()); row.put("note", r.note());
+            row.put("elapsedMs", r.elapsedMs()); row.put("createdAt", r.createdAt());
+            return row;
+        }).toList());
         return m;
+    }
+
+    private Map<String, Object> storedCurrent(long runId) {
+        Map<String, Object> meta = runMeta(runId);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("runId", runId); m.put("direction", meta.get("direction"));
+        m.put("status", meta.get("status")); m.put("revision", 0L);
+        m.put("total", ((List<?>) meta.get("selectedPointIds")).size());
+        m.put("done", jdbc.queryForObject("SELECT COUNT(*) FROM test_result WHERE run_id=?", Integer.class, runId));
+        m.put("current", null); m.put("pendingLog", null);
+        return m;
+    }
+
+    /** 仅在状态与落库收尾均完成、设备执行权已释放后回收；历史读取直接走SQLite。 */
+    private void retire(RunState rs) {
+        if (rs.status == RunStatus.RUNNING || rs.executionOwned || !rs.terminalPersisted) return;
+        runs.remove(rs.id, rs);
+        rs.pendingLog = null;
+        if (rs.direction == Direction.MGTOAPP) pruneManualHistory();
+    }
+
+    private void pruneManualHistory() {
+        synchronized (historyRetentionLock) {
+            // 只淘汰已结束的走查；再多历史也不能删掉另一窗口仍在执行的任务。
+            jdbc.execute((ConnectionCallback<Void>) connection -> {
+                boolean autoCommit = connection.getAutoCommit();
+                connection.setAutoCommit(false);
+                try {
+                    String old = "SELECT id FROM test_run WHERE direction='MGTOAPP' AND status<>'RUNNING' ORDER BY end_time DESC, id DESC LIMIT -1 OFFSET 50";
+                    try (Statement statement = connection.createStatement()) {
+                        statement.executeUpdate("DELETE FROM test_result WHERE run_id IN (" + old + ")");
+                        statement.executeUpdate("DELETE FROM test_run WHERE id IN (" + old + ")");
+                    }
+                    connection.commit();
+                } catch (Exception e) { connection.rollback(); throw e; }
+                finally { connection.setAutoCommit(autoCommit); }
+                return null;
+            });
+        }
     }
 
     /**
@@ -999,10 +1082,24 @@ public class RunService {
      * @param rs 运行态
      * @throws IllegalStateException 状态不是 RUNNING 时
      */
-    private void ensureRunning(RunState rs) {
-        if (rs.status != RunStatus.RUNNING) {
-            throw new IllegalStateException("运行已结束，无法操作");
-        }
+    private RunState walkState(long runId) {
+        RunState rs = runs.get(runId);
+        if (rs == null) { runMeta(runId); throw walkConflict(); }
+        return rs;
+    }
+
+    private void requireWalk(RunState rs, Long expectedPointId, Long expectedRevision) {
+        if (expectedPointId == null || expectedRevision == null || expectedPointId <= 0 || expectedRevision < 0)
+            throw new IllegalArgumentException("请刷新走查页面后操作（缺少测试点或修订编号）");
+        if (rs.direction != Direction.MGTOAPP) throw new IllegalArgumentException("此操作仅用于人工走查");
+        if (rs.status != RunStatus.RUNNING || rs.index >= rs.points.size()
+                || rs.revision != expectedRevision || !rs.points.get(rs.index).id().equals(expectedPointId))
+            throw walkConflict();
+    }
+
+    private static org.springframework.web.server.ResponseStatusException walkConflict() {
+        return new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                "当前测试点或日志已变化，本次操作未执行；请按刷新后的内容操作");
     }
 
     /**
@@ -1012,16 +1109,26 @@ public class RunService {
      * @param rs 运行态
      */
     private void advance(RunState rs) {
+        rs.revision++;
         rs.index++;            // 推进到下一个测试点
         rs.pendingLog = null;  // 上一个点的暂存日志作废（已判定/跳过）
         if (rs.index >= rs.points.size()) {
             // 所有测试点处理完毕 → 整个 run 完成
             rs.status = RunStatus.COMPLETED;
+            rs.terminalPersisted = false;
             jdbc.update("UPDATE test_run SET status=?, end_time=? WHERE id=?", RunStatus.COMPLETED.name(),
                     Instant.now().toString(), rs.id);
+            rs.terminalPersisted = true;
         } else {
             // 还有下一个点：先清日志，避免上一个点的日志污染下一个点的关键字匹配
-            adb.logcatClear(rs.deviceSerial);
+            try { adb.logcatClear(rs.deviceSerial); }
+            catch (RuntimeException failure) {
+                rs.status = RunStatus.ERROR;
+                rs.terminalPersisted = false;
+                jdbc.update("UPDATE test_run SET status=?, end_time=? WHERE id=?", rs.status.name(), Instant.now().toString(), rs.id);
+                rs.terminalPersisted = true;
+                throw failure;
+            }
         }
     }
 

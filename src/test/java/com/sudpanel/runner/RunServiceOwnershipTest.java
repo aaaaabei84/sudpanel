@@ -39,8 +39,12 @@ class RunServiceOwnershipTest {
             service.stop(id);
             assertThat(jdbc.queryForObject("SELECT status FROM test_run WHERE id=?", String.class, id)).isEqualTo("STOPPED");
             assertThat(service.hasExecutionOwner()).isTrue();
+            var runsField = RunService.class.getDeclaredField("runs"); runsField.setAccessible(true);
+            assertThat(((java.util.Map<?, ?>) runsField.get(service)).containsKey(id)).isTrue();
             release.countDown(); executor.shutdown(); assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
             assertThat(service.hasExecutionOwner()).isFalse();
+            assertThat((java.util.Map<?, ?>) runsField.get(service)).isEmpty();
+            assertThat(service.current(id).get("status")).isEqualTo("STOPPED");
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM test_result WHERE run_id=?", Integer.class, id)).isEqualTo(1);
         } finally { release.countDown(); executor.shutdownNow(); }
     }

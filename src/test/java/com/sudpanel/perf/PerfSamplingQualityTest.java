@@ -40,6 +40,14 @@ class PerfSamplingQualityTest {
         assertThat(collector().parse(1,"",42).wsThreadCount()).isNull();
         assertThat(collector().parse(1,"42 u 0 0 0 0 0 S NaN 0 cmd",42).cpuPercent()).isNull();
     }
+    @Test void cpuUsesSecondTopFrameInsteadOfLifetimeAverage(){
+        // 真实 top -b -n 2 的两帧：帧1=自启动以来平均（99%），帧2=当前 0.3s 窗口（3%）。
+        // 解析必须取最后一帧 —— 否则峰值永远被历史稀释（2026-10-28 真机实测：帧1 非零进程 9 个、帧2 为 25 个）。
+        String twoFrames = "42 u0_a1 20 0 76G 456M 294M S 99.0 4.0 1:00.00 pkg\n"
+                + "42 u0_a1 20 0 76G 456M 294M S  3.0 4.0 0:01.00 pkg";
+        assertThat(collector().parse(1, twoFrames, 42).cpuPercent()).isEqualTo(3.0);
+    }
+
     @Test void threadNamesCannotOverwriteMemoryThreadCountOrCoreSources(){
         String names="0\nTOTAL PSS: 0";
         var sampled=collector().parseFramed(1,frame(names,0,""),42,1,true);

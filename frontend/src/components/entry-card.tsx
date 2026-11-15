@@ -29,6 +29,7 @@ export function EntryCard({
   onClick,
   className,
   compact = false,
+  tone,
 }: {
   icon: ComponentType<{ className?: string }>
   title: string
@@ -37,6 +38,7 @@ export function EntryCard({
   footer?: ReactNode
   onClick?: () => void
   className?: string
+  tone?: string
   compact?: boolean
 }) {
   const shell = cn(
@@ -58,7 +60,7 @@ export function EntryCard({
 
   if (compact) {
     return (
-      <Card className={shell} {...action}>
+      <Card data-module={tone} className={shell} {...action}>
         <CardContent className="flex items-center gap-2.5 py-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary transition-colors group-hover:bg-primary/20">
             <Icon className="h-4 w-4" />
@@ -79,10 +81,10 @@ export function EntryCard({
   }
 
   return (
-    <Card className={shell} {...action}>
+    <Card data-module={tone} className={shell} {...action}>
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary transition-colors group-hover:bg-primary/20">
+          <div className="module-icon flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary transition-colors group-hover:bg-primary/20">
             <Icon className="h-4.5 w-4.5" />
           </div>
           <ArrowRight className="h-4 w-4 text-muted-foreground opacity-0 transition-all duration-200 group-hover:translate-x-0.5 group-hover:opacity-100" />

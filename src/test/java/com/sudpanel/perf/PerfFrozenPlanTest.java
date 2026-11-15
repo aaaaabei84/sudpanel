@@ -39,6 +39,20 @@ class PerfFrozenPlanTest {
         service=new PerfRunService(adb,mock(UiLocator.class),mock(PerfCollector.class),repo,mock(PerfJudge.class),props,calibration,runner,api,new PerfEvidenceRepository(jdbc));
         var field=PerfRunService.class.getDeclaredField("executor");field.setAccessible(true);executor=mock(ExecutorService.class);field.set(service,executor);
     }
+    @Test void machineRecalculationPreservesHumanFailIdentityAndNoteAndRollsBackAsAGroup() {
+        long run=repo.insertRun("fake","AI_ROOM",String.valueOf(game),6,20,1L);
+        repo.insertCheckResult(run,game,6,"内存增长归因","PASS","old");
+        long check=((Number)repo.checksOf(run,game).getFirst().get("id")).longValue();
+        repo.reviewCheck(check,"FAIL","人工实际失败证据");
+        repo.replaceMachineChecks(run,game,List.of(new PerfJudge.CheckOutcome(6,"内存增长归因",PerfJudge.Verdict.N_A,"insufficient")));
+        assertThat(repo.checksOf(run,game)).singleElement().satisfies(row->assertThat(row)
+                .containsEntry("id",check).containsEntry("humanVerdict","FAIL").containsEntry("humanNote","人工实际失败证据").containsEntry("verdict","N_A"));
+        jdbc.execute("CREATE TRIGGER reject_check BEFORE INSERT ON perf_check_result BEGIN SELECT RAISE(ABORT,'fixture'); END");
+        assertThatThrownBy(()->repo.replaceMachineChecks(run,game,List.of(new PerfJudge.CheckOutcome(6,"归因",PerfJudge.Verdict.PASS,"new"),new PerfJudge.CheckOutcome(7,"cache",PerfJudge.Verdict.PASS,"new"))))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(repo.checksOf(run,game).getFirst()).containsEntry("verdict","N_A").containsEntry("humanNote","人工实际失败证据");
+    }
+
     long start(){return ((Number)service.start("fake","NORMAL",List.of(game),2,5,1L,null).get("runId")).longValue();}
     @Test void encryptedPersistentSnapshotIsExactAndPublicSummaryHasNoCredentials() throws Exception {
         long run=start();var plan=repo.plan(run);

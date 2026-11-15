@@ -19,6 +19,7 @@ import {
   splitByKeywords,
   splitMeta,
 } from '../../frontend/src/lib/log-line.ts'
+import { mergeBuffer, shouldClearBufferOnDeviceChange, tailHeadOverlap } from '../../frontend/src/lib/log-buffer.ts'
 import {
   OVERLAY_MIN_PX,
   availableBelow,
@@ -306,6 +307,50 @@ console.log('\n=== 下拉浮层的可用高度（需求 #67）===')
     overlayMaxHeight(Number.POSITIVE_INFINITY, 360) === 360)
   check('算出来的高度永远是整数像素（带小数的 max-height 在部分缩放比下会抖）',
     Number.isInteger(overlayMaxHeight(215.7, 360)), String(overlayMaxHeight(215.7, 360)))
+}
+
+// ---------- 缓冲合并（2026-10-19，修「几千行跳回两千行」）----------
+{
+  const line = (i) => `10-19 10:00:${String(i % 60).padStart(2, '0')}.000  1  1 I Tag: #${i}`
+  const prev = { lines: [1, 2, 3, 4, 5].map(line), total: 5 }
+
+  const t1 = tailHeadOverlap(prev.lines, [line(4), line(5), line(6)])
+  check('重叠：旧尾与新头能算出重叠行数（窗口滑出的判据）', t1 === 2, String(t1))
+
+  const t2 = tailHeadOverlap(prev.lines, [line(9), line(10)])
+  check('零重叠：新段与旧缓冲无交集 → 判设备真被清空', t2 === 0, String(t2))
+
+  const merged = mergeBuffer(prev, [line(4), line(5), line(6), line(7)], true, 0)
+  check('★ reset 但有重叠：追加而不是整段替换（这就是「几千行掉回两千行」的修复）',
+    merged.lines.length === 7 && merged.lines[6] === line(7), `${merged.lines.length} 行`)
+  check('重叠合并后 total 继续累加（绝对序号不能断，否则 key 稳定性失效）',
+    merged.total === 7, String(merged.total))
+
+  const cleared = mergeBuffer(prev, [line(9), line(10)], true, 0)
+  check('reset 且零重叠：仍然整段替换（设备缓冲真被清空时不能把旧日志混进来）',
+    cleared.lines.length === 2 && cleared.total === 2, `${cleared.lines.length} 行`)
+
+  const appended = mergeBuffer(prev, [line(6)], false, 0)
+  check('非 reset：直接追加', appended.lines.length === 6 && appended.total === 6, String(appended.total))
+
+  const capped = mergeBuffer({ lines: [1, 2, 3, 4].map(line), total: 4 }, [line(3), line(4), line(5)], true, 3)
+  check('重叠合并后仍受 maxLines 上限约束', capped.lines.length === 3 && capped.lines[2] === line(5),
+    `${capped.lines.length} 行`)
+}
+
+// ---------- 设备抖动不该清缓冲（2026-10-19，修「莫名其妙自动清空」）----------
+{
+  check('★ 真的换设备 → 清缓冲（两台机日志不能混）',
+    shouldClearBufferOnDeviceChange('DEV-A', 'DEV-B') === true)
+  check('★ 设备短暂不可见（刷新失败 X→空→X）→ 不清缓冲（这正是「自动清空」的原因）',
+    shouldClearBufferOnDeviceChange('DEV-A', undefined) === false
+    && shouldClearBufferOnDeviceChange('DEV-A', '') === false
+    && shouldClearBufferOnDeviceChange('DEV-A', '   ') === false)
+  check('首次选择设备 → 不清（本来就是空的）',
+    shouldClearBufferOnDeviceChange(null, 'DEV-A') === false)
+  check('设备号没变 → 不清', shouldClearBufferOnDeviceChange('DEV-A', 'DEV-A') === false)
+  check('设备丢失后重连同一台 → 不清（缓冲要能接着看）',
+    shouldClearBufferOnDeviceChange('DEV-A', 'DEV-A') === false)
 }
 
 console.log(`\n  通过 ${pass} 项，失败 ${fail} 项`)

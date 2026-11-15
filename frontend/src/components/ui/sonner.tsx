@@ -11,7 +11,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   return (
     <Sonner
       theme={theme as ToasterProps["theme"]}
-      className="toaster group"
+      className="toaster group [&_[data-sonner-toast][data-front=true][data-mounted=false][data-removed=false]]:[--y:translateY(0)]!"
       icons={{
         success: (
           <CircleCheckIcon className="size-4" />
@@ -35,9 +35,16 @@ const Toaster = ({ ...props }: ToasterProps) => {
           "--normal-text": "var(--popover-foreground)",
           "--normal-border": "var(--border)",
           "--border-radius": "var(--radius)",
+          top: "50%",
+          bottom: "auto",
+          left: "50%",
+          width: "min(var(--width), calc(100vw - 2rem))",
+          transform: "translate(-50%, calc(var(--front-toast-height, 0px) / -2))",
+          transition: "none",
         } as React.CSSProperties
       }
       toastOptions={{
+        style: { width: "100%", transitionDuration: "var(--popup-enter-duration)", transitionTimingFunction: "var(--popup-enter-easing)" },
         classNames: {
           toast: "cn-toast",
         },

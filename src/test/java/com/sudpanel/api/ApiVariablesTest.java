@@ -28,6 +28,25 @@ class ApiVariablesTest {
     // ---------- 分作用域 ----------
 
     @Test
+    @DisplayName("别名注入：环境里已有 mg_idd/app_idd 时，被游戏身份覆盖")
+    void aliasKeysOverrideExistingEnvironmentVariables() {
+        // 复现：用例体写的是 {{mg_idd}}（为躲签名同名警告而改名），性能流程若只注入 mg_id，
+        // 这两项就会回落到环境里的固定值 —— 换游戏后指令被推到别的游戏。
+        var vs = new ApiVariables.VarSet(java.util.List.of(), java.util.List.of(
+                new ApiVariables.Var("mg_idd", "fixture-env-game", false),
+                new ApiVariables.Var("app_idd", "fixture-env-app", false),
+                new ApiVariables.Var("room_id", "fixture-room", false)));
+        var out = ApiVariables.overrideBody(vs, java.util.Map.of(
+                "mg_idd", "fixture-selected-game",
+                "app_idd", "fixture-selected-app"));
+        java.util.Map<String, String> got = new java.util.LinkedHashMap<>();
+        out.body().forEach(v -> got.put(v.name(), v.value()));
+        assertThat(got.get("mg_idd")).isEqualTo("fixture-selected-game");
+        assertThat(got.get("app_idd")).isEqualTo("fixture-selected-app");
+        assertThat(got.get("room_id")).as("未覆盖的项保持原值").isEqualTo("fixture-room");
+    }
+
+    @Test
     @DisplayName("两组互不干涉：请求头里用不到请求体那组的名字")
     void scopesDoNotLeak() {
         ApiVariables.VarSet vs = vars(

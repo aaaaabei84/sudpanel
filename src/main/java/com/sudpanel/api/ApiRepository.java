@@ -53,13 +53,41 @@ public class ApiRepository {
     private static final String SEED_RESOURCE = "api-codes-seed.json";
 
     private final JdbcTemplate jdbc;
+    private final java.util.concurrent.ConcurrentMap<Long, String> failedFinalizations = new java.util.concurrent.ConcurrentHashMap<>();
+    public boolean terminalPersistenceFailed(long id) { return failedFinalizations.containsKey(id); }
+    private ApiBatch terminalView(ApiBatch batch) {
+        String ended = failedFinalizations.get(batch.id());
+        if (ended == null) return batch;
+        return new ApiBatch(batch.id(), batch.name(), batch.mode(), batch.caseIds(), batch.intervalSeconds(), batch.repeatCount(),
+                ApiBatch.FAILED, batch.totalExecs(), batch.passCount(), batch.failCount(), batch.errorCount(), batch.startedAt(), ended, batch.skippedExecs());
+    }
+    private void retryFailedFinalizations() {
+        failedFinalizations.forEach((id, ended) -> {
+            try {
+                jdbc.update("UPDATE api_batch SET status='FAILED',finished_at=? WHERE id=?", ended, id);
+                failedFinalizations.remove(id, ended);
+            } catch (DataAccessException unavailable) { /* Keep the visible failure until persistence recovers. */ }
+        });
+    }
     private final ObjectMapper json = new ObjectMapper();
     private final ApiSecretStore secrets;
     public ApiSecretStore secrets(){return secrets;}
     JdbcTemplate jdbc(){return jdbc;}
+    public ApiExec refreshDisplay(ApiExec execution) { return ApiPrivacy.refreshDisplay(execution, jdbc); }
+    public ApiExec reportSafeExec(ApiExec execution) {
+        return ApiHistoryExport.redact(ApiPrivacy.exportInput(execution, jdbc));
+    }
 
+    private final javax.sql.DataSource transactionSource;
+    @org.springframework.beans.factory.annotation.Autowired
     public ApiRepository(JdbcTemplate jdbc) {
+        this(jdbc, jdbc.getDataSource());
+    }
+
+    /** SQL may be namespaced while its transaction must share the owning SQLite connection. */
+    public ApiRepository(JdbcTemplate jdbc, javax.sql.DataSource transactionSource) {
         this.jdbc = jdbc;
+        this.transactionSource = java.util.Objects.requireNonNull(transactionSource);
         initTables();
         secrets=new ApiSecretStore(jdbc);
         markRunningBatchesInterrupted();
@@ -205,12 +233,14 @@ public class ApiRepository {
                 """);
         // 分组名唯一：两个同名分组在界面上完全看不出区别，选中哪个全凭运气
         jdbc.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_api_case_group ON api_case_group(name)");
+        jdbc.execute("CREATE TABLE IF NOT EXISTS api_case_group_preference ("
+                + "id INTEGER PRIMARY KEY CHECK(id=1), ungrouped_env_id INTEGER)");
         migrateExecRequestColumns();
         migrateExecAssertsColumn();
         migrateCaseGroupColumn();
         migrateCaseAssertsColumn();
         migrateEnvColumns();
-        new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()))
+        new TransactionTemplate(new DataSourceTransactionManager(transactionSource))
                 .executeWithoutResult(status -> migrateHttpWorkbench());
     }
 
@@ -273,25 +303,37 @@ public class ApiRepository {
     }
 
     public ApiScenario saveScenario(Long id, ApiScenario scenario) {
+        return writeSnapshot(() -> saveScenarioSnapshot(id, scenario));
+    }
+
+    private ApiScenario saveScenarioSnapshot(Long id, ApiScenario scenario) {
         String name = cleanGroupName(scenario.name());
         if (scenario.steps() == null || scenario.steps().isEmpty() || scenario.steps().size() > 200)
             throw new IllegalArgumentException("场景需要 1 至 200 个步骤");
         var keys = new java.util.HashSet<String>();
+        var steps = new ArrayList<ApiScenario.Step>();
         boolean cleanupStarted = false;
         for (ApiScenario.Step step : scenario.steps()) {
             if (step == null || step.key() == null || step.key().isBlank() || !keys.add(step.key()))
                 throw new IllegalArgumentException("场景步骤 key 不能为空或重复");
-            if (step.caseId() == null) throw new IllegalArgumentException("场景步骤需要选择用例");
-            if (cleanupStarted && !step.cleanup()) throw new IllegalArgumentException("清理步骤必须放在场景末尾");
-            cleanupStarted |= step.cleanup();
+            if (step.caseId() == null && step.caseSnapshot() == null) throw new IllegalArgumentException("场景步骤需要选择用例或保留有效副本");
+            if (cleanupStarted && !step.isFinalCleanup()) throw new IllegalArgumentException("末尾兜底清理步骤必须放在场景末尾");
+            cleanupStarted |= step.isFinalCleanup();
             ApiStepPolicy.validate(step);
-            getCase(step.caseId());
-            if (step.envId() != null) getEnv(step.envId());
+            ApiSpec snapshot = scenarioSpec(step);
+            validateCaseTemplate(snapshot);
+            long envId = resolveEnvForSpec(snapshot, step.envId());
             if (step.onFailure() != null && !java.util.Set.of("STOP", "CONTINUE").contains(step.onFailure()))
                 throw new IllegalArgumentException("步骤失败策略仅支持 STOP / CONTINUE");
             ApiResponseTools.validateExtractors(step.extractors());
+            // JSON深复制同时切断options、提取规则等可变集合的别名；只复制模板，不复制环境密钥或运行值。
+            try { snapshot = OPTIONS_JSON.readValue(encode(snapshot), ApiSpec.class); }
+            catch (Exception e) { throw new IllegalArgumentException("场景用例副本不能序列化", e); }
+            steps.add(new ApiScenario.Step(step.key(), step.name(), step.caseId(), envId,
+                    step.onFailure(), step.cleanup(), step.extractors(), step.independent(), step.delayMs(), step.poll(),
+                    snapshot, step.cleanupAtEnd()));
         }
-        String definition = encode(new ApiScenario(id, name, scenario.steps()));
+        String definition = encode(new ApiScenario(id, name, steps));
         if (id != null) {
             if (jdbc.update("UPDATE api_scenario SET name=?, definition=?, updated_at=? WHERE id=?",
                     name, definition, Instant.now().toString(), id) == 0)
@@ -308,6 +350,23 @@ public class ApiRepository {
         return getScenario(key.getKey().longValue());
     }
 
+    /** 副本是执行模板，caseId只作来源追溯；旧场景没有副本时继续读取原用例。 */
+    public ApiSpec scenarioSpec(ApiScenario.Step step) {
+        ApiSpec s = step.caseSnapshot();
+        if (s == null) {
+            if (step.caseId() == null) throw new IllegalArgumentException("场景步骤缺少用例和副本");
+            return getCase(step.caseId());
+        }
+        return new ApiSpec(step.caseId(), s.name(), s.method(), s.url(), s.headers(), s.body(), s.note(),
+                s.expectStatus(), s.expectCode(), s.timeoutMs(), s.insecure(), s.enabled(), s.groupId(), s.asserts(), s.options());
+    }
+
+    private static void validateCaseTemplate(ApiSpec s) {
+        ApiRequestEngine.validateOptions(s.options());
+        ApiHeaders.validateSaved(s.headers(), s.options());
+        ApiBodyAssert.validateRules(s.asserts());
+    }
+
     public void deleteScenario(long id) {
         if (jdbc.update("DELETE FROM api_scenario WHERE id=?", id) == 0)
             throw new IllegalStateException("场景不存在：" + id);
@@ -315,7 +374,7 @@ public class ApiRepository {
 
     /** 捕获跨多次查询的一致视图；也适用于未通过 Spring 代理构造的隔离测试。 */
     public <T> T readSnapshot(java.util.function.Supplier<T> read) {
-        var transaction = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        var transaction = new TransactionTemplate(new DataSourceTransactionManager(transactionSource));
         transaction.setReadOnly(true);
         return transaction.execute(status -> read.get());
     }
@@ -326,6 +385,8 @@ public class ApiRepository {
         if (spec.groupId() != null) {
             var envs = jdbc.queryForList("SELECT env_id FROM api_case_group WHERE id=?", Long.class, spec.groupId());
             if (!envs.isEmpty() && envs.getFirst() != null) return envs.getFirst();
+        } else {
+            return ungroupedEnvironmentId();
         }
         return defaultEnvId();
     }
@@ -528,9 +589,7 @@ public class ApiRepository {
     }
 
     public ApiSpec createCase(ApiSpec s) {
-        ApiRequestEngine.validateOptions(s.options());
-        ApiHeaders.validateSaved(s.headers(),s.options());
-        ApiBodyAssert.validateRules(s.asserts());
+        validateCaseTemplate(s);
         Long nextOrder = jdbc.queryForObject(
                 "SELECT IFNULL(MAX(sort_order), 0) + 1 FROM api_case", Long.class);
         KeyHolder kh = new GeneratedKeyHolder();
@@ -555,9 +614,7 @@ public class ApiRepository {
     }
 
     public ApiSpec updateCase(long id, ApiSpec s) {
-        ApiRequestEngine.validateOptions(s.options());
-        ApiHeaders.validateSaved(s.headers(),s.options());
-        ApiBodyAssert.validateRules(s.asserts());
+        validateCaseTemplate(s);
         int n = jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement("""
                     UPDATE api_case SET name=?, method=?, url=?, headers=?, body=?, note=?,
@@ -722,6 +779,54 @@ public class ApiRepository {
         jdbc.update("UPDATE api_case SET group_id = NULL, updated_at = ? WHERE group_id = ?",
                 Instant.now().toString(), id);
         jdbc.update("DELETE FROM api_case_group WHERE id = ?", id);
+    }
+
+    /** 整批先校验，再在同一事务解绑并删除；任一步失败不留下半删分组。 */
+    public int batchDeleteCaseGroups(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) throw new IllegalArgumentException("请选择要删除的分组");
+        if (ids.size() > 2000 || ids.stream().anyMatch(id -> id == null || id <= 0))
+            throw new IllegalArgumentException("分组编号无效或数量超过 2000 个");
+        var unique = new java.util.LinkedHashSet<>(ids);
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(transactionSource));
+        return tx.execute(status -> {
+            for (Long id : unique) getCaseGroup(id);
+            String now = Instant.now().toString();
+            for (Long id : unique) {
+                jdbc.update("UPDATE api_case SET group_id = NULL, updated_at = ? WHERE group_id = ?", now, id);
+                if (jdbc.update("DELETE FROM api_case_group WHERE id = ?", id) != 1)
+                    throw new IllegalStateException("分组已变化，请刷新后重试");
+            }
+            return unique.size();
+        });
+    }
+
+    /** 未分组有独立的环境绑定，空值沿用默认环境，不影响真实分组。 */
+    public Long ungroupedEnvironmentBinding() {
+        var values = jdbc.queryForList("SELECT p.ungrouped_env_id FROM api_case_group_preference p "
+                + "JOIN api_env e ON e.id=p.ungrouped_env_id WHERE p.id=1", Long.class);
+        return values.isEmpty() ? null : values.getFirst();
+    }
+
+    public long ungroupedEnvironmentId() {
+        Long id = ungroupedEnvironmentBinding();
+        return id == null ? defaultEnvId() : id;
+    }
+
+    @Transactional
+    public Long bindUngroupedEnvironment(Long envId) {
+        if (envId != null) getEnv(envId);
+        jdbc.update("INSERT INTO api_case_group_preference(id,ungrouped_env_id) VALUES(1,?) "
+                + "ON CONFLICT(id) DO UPDATE SET ungrouped_env_id=excluded.ungrouped_env_id", envId);
+        return ungroupedEnvironmentBinding();
+    }
+
+    @Transactional
+    public ApiCaseGroup bindCaseGroupEnvironment(long groupId, Long envId) {
+        if (envId != null) getEnv(envId);
+        if (jdbc.update("UPDATE api_case_group SET env_id=?, updated_at=? WHERE id=?",
+                envId, Instant.now().toString(), groupId) != 1)
+            throw new IllegalStateException("分组不存在：" + groupId);
+        return getCaseGroup(groupId);
     }
 
     public ApiCaseGroup getCaseGroup(long id) {
@@ -950,6 +1055,7 @@ public class ApiRepository {
         }
         jdbc.update("UPDATE api_case_group SET env_id = NULL, updated_at = ? WHERE env_id = ?",
                 Instant.now().toString(), id);
+        jdbc.update("UPDATE api_case_group_preference SET ungrouped_env_id=NULL WHERE ungrouped_env_id=?", id);
         jdbc.update("DELETE FROM api_var WHERE env_id = ?", id);
         jdbc.update("DELETE FROM api_sign WHERE env_id = ?", id);
         jdbc.update("DELETE FROM api_secret_reference WHERE env_id=?", id);
@@ -1110,14 +1216,11 @@ public class ApiRepository {
     }
 
     /**
-     * 解析某条用例该用的环境：用例 → 所属分组绑定的环境；分组没绑或用例未分组 → 默认环境。
+     * 解析某条用例该用的环境：真实分组未绑定时用默认环境；未分组使用独立绑定。
      * 这是「按各自分组取环境」的唯一入口，运行链路只调这里。
      */
     public long resolveEnvForCase(long caseId) {
-        Long envId = jdbc.queryForObject(
-                "SELECT g.env_id FROM api_case c LEFT JOIN api_case_group g ON c.group_id = g.id "
-                        + "WHERE c.id = ?", Long.class, caseId);
-        return (envId == null) ? defaultEnvId() : envId;
+        return resolveEnvForSpec(getCase(caseId), null);
     }
 
     /**
@@ -1148,7 +1251,7 @@ public class ApiRepository {
      * 构造器尚未经过Spring事务代理，用同一DataSource的显式事务保证DDL和回填一起回滚。
      */
     private void migrateVariableEnvironment() {
-        var migration = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        var migration = new TransactionTemplate(new DataSourceTransactionManager(transactionSource));
         migration.executeWithoutResult(status -> {
             boolean addedEnvironment = false;
             try {
@@ -1214,30 +1317,40 @@ public class ApiRepository {
     }
 
     public ApiBatch getBatch(long id) {
+        retryFailedFinalizations();
         return jdbc.query("""
                 SELECT id, name, mode, case_ids, interval_seconds, repeat_count, status,
                        total_execs, pass_count, fail_count, error_count, started_at, finished_at, skipped_execs
                 FROM api_batch WHERE id = ?
-                """, BATCH_MAPPER, id).stream().findFirst()
+                """, BATCH_MAPPER, id).stream().map(this::terminalView).findFirst()
                 .orElseThrow(() -> new java.util.NoSuchElementException("批次不存在：" + id));
     }
 
     public List<ApiBatch> listBatches() {
+        retryFailedFinalizations();
         return jdbc.query("""
                 SELECT id, name, mode, case_ids, interval_seconds, repeat_count, status,
                        total_execs, pass_count, fail_count, error_count, started_at, finished_at, skipped_execs
                 FROM api_batch ORDER BY id DESC LIMIT 100
-                """, BATCH_MAPPER);
+                """, BATCH_MAPPER).stream().map(this::terminalView).toList();
     }
 
     /** 正在执行的批次独立读取，避免旧长跑被最近100条历史挤出。 */
     public List<ApiBatch> listActiveBatches() {
-        return jdbc.query("SELECT * FROM api_batch WHERE status='RUNNING' ORDER BY id DESC", BATCH_MAPPER);
+        retryFailedFinalizations();
+        return jdbc.query("SELECT * FROM api_batch WHERE status='RUNNING' ORDER BY id DESC", BATCH_MAPPER)
+                .stream().filter(batch -> !failedFinalizations.containsKey(batch.id())).toList();
     }
 
     public void finishBatch(long id, String status) {
-        jdbc.update("UPDATE api_batch SET status=?, finished_at=? WHERE id=?",
-                status, Instant.now().toString(), id);
+        String ended = Instant.now().toString();
+        try {
+            jdbc.update("UPDATE api_batch SET status=?, finished_at=? WHERE id=?", status, ended, id);
+            failedFinalizations.remove(id);
+        } catch (DataAccessException failure) {
+            failedFinalizations.put(id, ended);
+            throw failure;
+        }
     }
 
     /**
@@ -1273,7 +1386,7 @@ public class ApiRepository {
 
     /** 执行明细与批次计数一起提交，避免写一半留下不一致计数。 */
     public ApiExec storeBatchExec(ApiExec execution) {
-        return new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource())).execute(status -> {
+        return new TransactionTemplate(new DataSourceTransactionManager(transactionSource)).execute(status -> {
             ApiExec saved = insertExec(execution);
             if (execution.batchId() != null) bumpBatchCounters(execution.batchId(), execution.verdict());
             return saved;
@@ -1460,7 +1573,7 @@ public class ApiRepository {
     }
 
     public <T> T writeSnapshot(java.util.function.Supplier<T> work) {
-        return new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource())).execute(status -> work.get());
+        return new TransactionTemplate(new DataSourceTransactionManager(transactionSource)).execute(status -> work.get());
     }
 
 }

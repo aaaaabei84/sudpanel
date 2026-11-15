@@ -69,6 +69,7 @@ const fixture = `(()=>{
     const url=new URL(typeof input==='string'?input:input.url,location.href),p=url.pathname,m=(init?.method||'GET').toUpperCase();
     if(!p.startsWith('/api/')){f.unexpected.push({p,m});throw Error('unexpected fixture request')}
     if(m!=='GET'){f.writes.push({p,m});return reply({message:'fixture rejects writes'},409)}
+    if(p==='/api/appearance'&&m==='GET')return reply({revision:0,configured:false,settings:{schemaVersion:1,mode:'dark',backgroundA:'#93c5fd',backgroundB:'#f9a8d4',accent:'#2563eb',surfaceOpacity:45,blur:20,radius:24,shadow:45,reducedEffects:false}});
     if(p==='/api/meta')return reply({version:'retention-fixture'});
     if(p==='/api/devices'){f.devices++;return reply([{serial:'MOCK-RETENTION-DEVICE',model:'MOCK',status:'device'}])}
     if(p==='/api/perf/games')return reply([{id:501,name:'ANALYSIS-GAME',shortName:'ANALYSIS-GAME'}]);
@@ -122,6 +123,7 @@ try {
     }
     const scrolled = await state()
     check(scenario.label + '：真实滚轮已移动长列表', scrolled.scrollTop > (opened.scrollTop || 0) + 100, { opened, scrolled })
+    check(scenario.label + '：滚动箭头显隐不挤缩选项视口', Math.abs(scrolled.clientHeight - opened.clientHeight) <= 1, { opened: opened.clientHeight, scrolled: scrolled.clientHeight })
     await ev(`window.perfRetention.listNode=document.querySelector('[role=listbox]');void 0`)
     const samples = []
     const deadline = Date.now() + 12500

@@ -32,6 +32,7 @@ const fixture=`(()=>{
  if(p==='/api/apitest/scenarios'&&m==='GET')return reply([f.scene]);
  if(p==='/api/apitest/scenarios/71'&&m==='PUT'){f.sceneSaves++;if(f.holdScene)await new Promise(r=>f.releaseScene=r);f.scene={...JSON.parse(init.body),id:71};return reply(f.scene)}
  if(p==='/api/apitest/case-groups'||p==='/api/apitest/batches'||p==='/api/apitest/codes')return reply([]);
+ if(p==='/api/apitest/case-groups/ungrouped-environment'&&m==='GET')return reply({envId:null});
  if(p==='/api/apitest/envs')return reply([{id:1,name:'Fixture Environment',isDefault:true,sortOrder:0}]);
  if(p==='/api/apitest/vars')return reply({base:[],header:[],body:[]});
  if(p==='/api/apitest/sign')return reply({env:1,enabled:false,hasSecret:false});

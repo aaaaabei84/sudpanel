@@ -28,8 +28,7 @@ import {
  * `ui/input.tsx` 的默认类**加上**调用方传进来的 `className`（这里传的是 `font-mono text-sm`），
  * 两处合并的结果只有浏览器算得准。把同一套类名再抄一遍到高亮层，等于埋一个「以后谁改了
  * input.tsx 的 `px-2.5`，两处就错开」的坑；量出来再贴回去就不存在这个问题。
- * 连颜色也是量出来的 —— 输入框自己的颜色已经被设成透明，所以取它**父元素**继承到的那个颜色，
- * 那正是它以前显示文字用的颜色。
+ * 高亮层颜色继承父元素；不要缓存计算后的RGB，否则切换主题后会留下旧颜色。
  *
  * <p><b>单行还多一件事：横向滚动要同步。</b>地址比框宽时输入框会自己横滚（光标往右走，
  * 前面的字移出可视区），高亮层不跟着滚就会错位。纵向不用管 —— 单行框没有纵向滚动。
@@ -108,8 +107,7 @@ export function VarInput({
     s.wordSpacing = cs.wordSpacing
     s.textIndent = cs.textIndent
     s.textTransform = cs.textTransform
-    const host = el.parentElement
-    if (host) s.color = window.getComputedStyle(host).color
+    s.color = 'inherit'
   }, [])
 
   const syncScroll = useCallback(() => {

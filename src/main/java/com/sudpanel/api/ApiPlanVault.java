@@ -64,29 +64,50 @@ public final class ApiPlanVault {
             if (Files.isSymbolicLink(path)) throw new IllegalStateException("计划密钥不能是符号链接");
             if (!Files.exists(path)) {
                 if (!create) throw new IllegalStateException("本机计划密钥不存在");
+                if (hasEncryptedAssets()) throw new IllegalStateException("数据库已有加密资产但配对密钥丢失，不能初始化新密钥");
                 // 丢失原密钥时，新建密钥会把同库历史分成两套不可兼容密文。
                 // 只有尚无加密资产的数据库允许初始化；恢复必须使用配对备份。
-                for (String table : java.util.List.of("api_batch_plan", "perf_run_plan", "api_workspace", "api_secret_reference", "api_http_profile", "perf_run_conditions")) {
-                    if (!jdbc.queryForList("SELECT name FROM sqlite_master WHERE type='table' AND name=?", String.class, table).isEmpty()
-                            && Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM " + table + " LIMIT 1)", Boolean.class))) {
-                        throw new IllegalStateException("数据库已有加密资产但本机密钥丢失，请恢复配对密钥；不能初始化新密钥");
-                    }
-                }
-                if(!jdbc.queryForList("SELECT name FROM sqlite_master WHERE type='table' AND name='api_exec'",String.class).isEmpty()
-                        && jdbc.queryForList("PRAGMA table_info(api_exec)").stream().anyMatch(c->"metadata".equals(c.get("name")))
-                        && Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM api_exec WHERE CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.secretMask')='object' ELSE 0 END LIMIT 1)",Boolean.class)))
-                    throw new IllegalStateException("数据库已有加密敏感标记但配对密钥丢失，不能初始化新密钥");
-                for(String table:java.util.List.of("api_baseline","perf_step_exec")) {
-                    if(!jdbc.queryForList("SELECT name FROM sqlite_master WHERE type='table' AND name=?",String.class,table).isEmpty()
-                        && Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM "+table+" WHERE CASE WHEN json_valid(exec_json) THEN CASE WHEN json_valid(json_extract(exec_json,'$.metadata')) THEN json_type(json_extract(exec_json,'$.metadata'),'$.secretMask')='object' ELSE 0 END ELSE 0 END LIMIT 1)",Boolean.class)))
-                        throw new IllegalStateException("独立基线或性能证据已有加密敏感标记但配对密钥丢失，不能初始化新密钥");
-                }
                 byte[] value = randomKey();
                 try { Files.createFile(path, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))); }
                 catch (UnsupportedOperationException e) { Files.createFile(path); }
                 Files.write(path, value, StandardOpenOption.WRITE);
             }
             byte[] value = Files.readAllBytes(path); if (value.length != 32) throw new IllegalStateException("计划密钥格式无效"); return value;
+        }
+    }
+    /** 密钥为同库配对资产，检查所有模块，绕过目录SQL命名空间。 */
+    private boolean hasEncryptedAssets() throws java.sql.SQLException {
+        try (var connection = jdbc.getDataSource().getConnection()) {
+            var raw = connection.getMetaData().getConnection();
+            var tables = new java.util.HashSet<String>();
+            try (var statement = raw.createStatement(); var rows = statement.executeQuery("SELECT name FROM sqlite_master WHERE type='table'")) {
+                while (rows.next()) tables.add(rows.getString(1));
+            }
+            for (String prefix : java.util.List.of("", "perf_", "visibility_")) {
+                for (String name : java.util.List.of("api_batch_plan", "api_workspace", "api_secret_reference", "api_http_profile")) {
+                    String table = prefix + name;
+                    if (tables.contains(table) && exists(raw, table, "1=1")) return true;
+                }
+                String executions = prefix + "api_exec";
+                if (tables.contains(executions)) {
+                    boolean metadata = false;
+                    try (var statement = raw.createStatement(); var rows = statement.executeQuery("PRAGMA table_info(" + executions + ")")) {
+                        while (rows.next()) if ("metadata".equals(rows.getString("name"))) metadata = true;
+                    }
+                    if (metadata && exists(raw, executions, "CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.secretMask')='object' ELSE 0 END")) return true;
+                }
+            }
+            for (String table : java.util.List.of("perf_run_plan", "perf_run_conditions"))
+                if (tables.contains(table) && exists(raw, table, "1=1")) return true;
+            for (String table : java.util.List.of("api_baseline", "perf_api_baseline", "visibility_api_baseline", "perf_step_exec"))
+                if (tables.contains(table) && exists(raw, table, "CASE WHEN json_valid(exec_json) THEN CASE WHEN json_valid(json_extract(exec_json,'$.metadata')) THEN json_type(json_extract(exec_json,'$.metadata'),'$.secretMask')='object' ELSE 0 END ELSE 0 END")) return true;
+            return false;
+        }
+    }
+    private static boolean exists(java.sql.Connection connection, String table, String condition) throws java.sql.SQLException {
+        try (var statement = connection.createStatement();
+             var result = statement.executeQuery("SELECT EXISTS(SELECT 1 FROM " + table + " WHERE " + condition + " LIMIT 1)")) {
+            return result.next() && result.getBoolean(1);
         }
     }
     private static byte[] aad(String namespace, String id) {

@@ -47,7 +47,7 @@ for name in ['批量加入','游戏开始','游戏结束','房间清理']:
 PY
 RC=0
 check() { if "$@"; then return 0; else RC=1; return 0; fi; }
-for test in json-text var-suggest logcat sticky-scroll scroll-anim import-variable-mapping; do
+for test in json-text var-suggest logcat sticky-scroll scroll-anim import-variable-mapping perf-live walkthrough-field; do
   check "$NODE" "$VDIR/$test-check.mjs"
 done
 check "$PY" "$VDIR/verify.py"

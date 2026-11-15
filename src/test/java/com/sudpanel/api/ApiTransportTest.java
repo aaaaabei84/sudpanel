@@ -61,7 +61,7 @@ class ApiTransportTest {
         return new ApiRequestOptions.Transport(redirect, "DIRECT", null, null, cookie, limit);
     }
     ApiSpec spec(String path, ApiRequestOptions options) {
-        return new ApiSpec(null, "transport", "POST", endpoint + path, "{}", null, null, "", "", 2000, false, true, null, null, options);
+        return new ApiSpec(null, "transport", "POST", endpoint + path, "{}", null, null, "", "", 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", options);
     }
     ApiRequestOptions options(ApiRequestOptions.Transport t) { return new ApiRequestOptions("NONE", null, null, null, null, t, false); }
 
@@ -115,17 +115,17 @@ class ApiTransportTest {
         var t = new ApiRequestOptions.Transport("NEVER", "HTTP", "127.0.0.1", server.getAddress().getPort(), "OFF", null);
         var source = spec("/proxy", options(t));
         var request = new ApiSpec(null, source.name(), source.method(), "http://example.invalid/proxy", source.headers(), null,
-                null, "200", "", 2000, false, true, null, null, source.options());
+                null, "200", "", 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", source.options());
         assertThat(runner.send(request, 1L, null).verdict()).isEqualTo("PASS");
         assertThat(uris.getLast()).isEqualTo("http://example.invalid/proxy");
     }
     @Test void strictVariablesPreventNetworkAndOldDefaultRetainsCompatibility() {
         var request = spec("/ok", new ApiRequestOptions("RAW", null, null, null, null, null, true));
-        request = new ApiSpec(null, "strict", "POST", request.url(), "{}", "{{missing}}", null, "", "", 2000, false, true, null, null, request.options());
+        request = new ApiSpec(null, "strict", "POST", request.url(), "{}", "{{missing}}", null, "", "", 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", request.options());
         assertThat(runner.prepare(request, 1L).valid()).isFalse();
         assertThat(runner.send(request, 1L, null).verdict()).isEqualTo("ERROR");
         assertThat(uris).isEmpty();
-        var compatible = new ApiSpec(null, "old", "POST", request.url(), "{}", "{{missing}}", null, "", "", 2000, false, true, null, null);
+        var compatible = new ApiSpec(null, "old", "POST", request.url(), "{}", "{{missing}}", null, "", "", 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]");
         assertThat(runner.send(compatible, 1L, null).verdict()).isEqualTo("PASS");
         assertThat(bodies.getLast()).isEqualTo("{{missing}}");
     }
@@ -159,7 +159,7 @@ class ApiTransportTest {
             x.sendResponseHeaders(200, -1); x.close();
         });
         var request = new ApiSpec(null, "head", "HEAD", endpoint + "/head-large", "{}", null, null,
-                "200", "", 2000, false, true, null, null, options(transport(null, null, 1024)));
+                "200", "", 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", options(transport(null, null, 1024)));
         var result = runner.send(request, 1L, null);
         assertThat(result.verdict()).isEqualTo("PASS");
         assertThat(result.respBody()).isEmpty();

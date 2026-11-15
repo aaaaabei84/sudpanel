@@ -36,7 +36,7 @@ public final class ApiFileBody {
                 }else{
                     String value=resolve.apply(p.value());bytes=(value==null?"":value).getBytes(StandardCharsets.UTF_8);put(out,"\r\nContent-Type: "+(p.contentType()==null?"text/plain; charset=UTF-8":ApiFileStore.mime(resolve.apply(p.contentType())))+"\r\n\r\n");meta.put("type","TEXT");
                 }
-                if((long)out.size()+bytes.length+boundary.length()+10>ApiFileStore.BODY_LIMIT)throw new IllegalArgumentException("multipart最终正文超过64MiB");out.writeBytes(bytes);put(out,"\r\n");meta.put("bytes",bytes.length);meta.put("sha256",ApiFileStore.sha(bytes));parts.add(meta);
+                if((long)out.size()+bytes.length+boundary.length()+8>ApiFileStore.BODY_LIMIT)throw new IllegalArgumentException("multipart最终正文超过64MiB");out.writeBytes(bytes);put(out,"\r\n");meta.put("bytes",bytes.length);meta.put("sha256",ApiFileStore.sha(bytes));parts.add(meta);
             }
             put(out,"--"+boundary+"--\r\n");byte[] bytes=out.toByteArray();return new Encoded(bytes,"multipart/form-data; boundary="+boundary,Map.of("type","MULTIPART","bytes",bytes.length,"sha256",ApiFileStore.sha(bytes),"boundary",boundary,"parts",parts),leases);
         }catch(RuntimeException e){leases.forEach(ApiFileStore.Lease::close);throw e;}

@@ -125,9 +125,10 @@ public final class AiPlayers {
         if (total > MAX_COUNT) {
             return new Applied(bodyJson, false, "名单总数（真人+人机）超过上限 " + MAX_COUNT + "，按原文推送");
         }
+        var template = com.sudpanel.api.ApiJsonTemplate.protect(bodyJson);
         ObjectNode root;
         try {
-            JsonNode parsed = JSON.readTree(bodyJson);
+            JsonNode parsed = JSON.readTree(template.json());
             if (!(parsed instanceof ObjectNode obj)) {
                 return new Applied(bodyJson, false, "请求体不是 JSON 对象，按原文推送");
             }
@@ -181,7 +182,7 @@ public final class AiPlayers {
                     ? roster.machineUid().trim() : "cy01";
             String detail = "已按数量重排名单：真人 " + humans + "（首位=" + first + "）+ 人机 " + ais
                     + (roster.level() != null ? "（ai_level=" + roster.level() + "）" : "");
-            return new Applied(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(root),
+            return new Applied(template.restore(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(root)),
                     true, detail);
         } catch (Exception e) {
             return new Applied(bodyJson, false, "重排后的请求体序列化失败，按原文推送");
@@ -203,9 +204,10 @@ public final class AiPlayers {
         if (bodyJson == null || bodyJson.isBlank()) {
             return new Applied(bodyJson, false, "请求体为空，按原文推送");
         }
+        var template = com.sudpanel.api.ApiJsonTemplate.protect(bodyJson);
         JsonNode parsed;
         try {
-            parsed = JSON.readTree(bodyJson);
+            parsed = JSON.readTree(template.json());
         } catch (Exception e) {
             return new Applied(bodyJson, false, "请求体不是合法 JSON，按原文推送");
         }
@@ -218,7 +220,7 @@ public final class AiPlayers {
         }
         first.put("is_ai", 0);
         try {
-            return new Applied(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(parsed),
+            return new Applied(template.restore(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(parsed)),
                     true, "已把第 1 条改成真人（is_ai=0），其余原样保留");
         } catch (Exception e) {
             return new Applied(bodyJson, false, "改写后的请求体序列化失败，按原文推送");
@@ -237,7 +239,7 @@ public final class AiPlayers {
             return null;
         }
         try {
-            JsonNode infos = JSON.readTree(bodyJson).path("data").path("user_infos");
+            JsonNode infos = JSON.readTree(com.sudpanel.api.ApiJsonTemplate.protect(bodyJson).json()).path("data").path("user_infos");
             if (!infos.isArray() || infos.isEmpty()) {
                 return null;
             }
@@ -281,7 +283,7 @@ public final class AiPlayers {
             return -1;
         }
         try {
-            JsonNode infos = JSON.readTree(bodyJson).path("data").path("user_infos");
+            JsonNode infos = JSON.readTree(com.sudpanel.api.ApiJsonTemplate.protect(bodyJson).json()).path("data").path("user_infos");
             return infos.isArray() ? infos.size() : -1;
         } catch (Exception e) {
             return -1;

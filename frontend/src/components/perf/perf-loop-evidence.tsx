@@ -1,6 +1,7 @@
 import { executionDisplay } from '@/lib/execution-privacy'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { req } from '@/lib/api'
+import { PageVisibilityContext } from '@/lib/page-visibility'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -17,6 +18,7 @@ function read<T>(url: string, signal: AbortSignal): Promise<T> {
 }
 
 export function PerfLoopEvidence({ loopId, onClose }: { loopId: number | null; onClose: () => void }) {
+  const visible = useContext(PageVisibilityContext)
   const [evidence, setEvidence] = useState<Evidence | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
   const [detail, setDetail] = useState<Detail | null>(null)
@@ -30,6 +32,7 @@ export function PerfLoopEvidence({ loopId, onClose }: { loopId: number | null; o
   const [refresh, setRefresh] = useState(0)
 
   useEffect(() => {
+    if (!visible) return
     const controller = new AbortController()
     setEvidence(null); setSelected(null); setDetail(null); setError('')
     if (loopId == null) { setLoading(false); return () => controller.abort() }
@@ -41,9 +44,10 @@ export function PerfLoopEvidence({ loopId, onClose }: { loopId: number | null; o
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '取证记录读取失败')
     }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [loopId, refresh])
+  }, [visible, loopId, refresh])
 
   useEffect(() => {
+    if (!visible) return
     const controller = new AbortController()
     setDetail(null); setDetailError('')
     if (selected == null) { setDetailLoading(false); return () => controller.abort() }
@@ -54,7 +58,7 @@ export function PerfLoopEvidence({ loopId, onClose }: { loopId: number | null; o
       if (!controller.signal.aborted) setDetailError(reason instanceof Error ? reason.message : '步骤详情读取失败')
     }).finally(() => { if (!controller.signal.aborted) setDetailLoading(false) })
     return () => controller.abort()
-  }, [selected, refresh])
+  }, [visible, selected, refresh])
 
   return <Dialog open={loopId != null} onOpenChange={open => { if (!open) onClose() }}>
     <DialogContent className="flex max-h-[90vh] flex-col overflow-hidden sm:max-w-5xl" data-testid="perf-evidence-dialog">

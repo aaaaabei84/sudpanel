@@ -117,12 +117,12 @@ class LogcatTailTest {
     }
 
     @Test
-    @DisplayName("整行重复时取最后一次出现：不漏推后面的新行")
-    void duplicateAnchorUsesLastOccurrence() {
-        // 真实 logcat 行含毫秒时间戳，整行重复不会发生；这里只是把行为钉住
+    @DisplayName("重复锚点不能唯一定位时重推窗口，不静默丢事件")
+    void duplicateAnchorResetsExplicitly() {
+        // 同毫秒、同线程可产生重复物理事件。
         LogcatTail.Result r = LogcatTail.diff(A + "\n" + B + "\n" + A + "\n" + C, A);
-        assertThat(r.lines()).containsExactly(C);
-        assertThat(r.reset()).isFalse();
+        assertThat(r.lines()).containsExactly(A, B, A, C);
+        assertThat(r.reset()).isTrue();
     }
 
     @Test

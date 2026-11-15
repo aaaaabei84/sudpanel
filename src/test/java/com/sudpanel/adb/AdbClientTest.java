@@ -72,4 +72,36 @@ class AdbClientTest {
             assertThat(got).doesNotEndWith("\n");
         }
     }
+
+    @Test
+    @DisplayName("★ 从锚点行取设备时钟时间戳：-T 的起点必须来自设备，不能用主机时钟")
+    void readsTimestampFromAnchorLine() {
+        String line = "10-19 10:17:28.960 29829 29829 E adbd    : service_to_fd shell";
+        assertThat(AdbClient.lastLogTimestamp(line)).isEqualTo("10-19 10:17:28.960");
+    }
+
+    @Test
+    @DisplayName("续行/分隔行取不到时间戳 → 返回 null（调用方回退全量，不拿错的起点去 -T）")
+    void returnsNullWhenNoTimestamp() {
+        assertThat(AdbClient.lastLogTimestamp("--------- beginning of main")).isNull();
+        assertThat(AdbClient.lastLogTimestamp("    接上一行的续行内容")).isNull();
+        assertThat(AdbClient.lastLogTimestamp("")).isNull();
+        assertThat(AdbClient.lastLogTimestamp(null)).isNull();
+    }
+
+    @Test
+    @DisplayName("时间戳必须出现在行首：正文里出现日期不能当成前缀")
+    void timestampMustBeAtLineStart() {
+        assertThat(AdbClient.lastLogTimestamp("I Tag: payload 10-19 10:17:28.960")).isNull();
+    }
+
+    @Test
+    @DisplayName("★ 增量轮次用大上限、首轮/回退用配置值（两者混用就是「首轮蹦两万行」）")
+    void capDiffersForFirstPollAndIncrement() {
+        assertThat(AdbClient.capFor(false, 2000)).isEqualTo(2000);
+        assertThat(AdbClient.capFor(true, 2000)).isEqualTo(20000);
+        // 配置为 0（不限）时，首轮也不该被增量上限重新套上
+        assertThat(AdbClient.capFor(false, 0)).isEqualTo(0);
+        assertThat(AdbClient.capFor(true, 0)).isEqualTo(20000);
+    }
 }

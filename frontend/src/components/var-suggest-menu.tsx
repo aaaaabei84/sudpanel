@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react'
 import { cn } from '@/lib/utils'
 import { MAX_VISIBLE, type VarSuggestion } from '@/lib/var-suggest'
+import { usePopupEntry } from '@/lib/popup-entry'
 
 /**
  * 变量名候选浮层。地址、请求头、请求体三个框共用这一个。
@@ -29,11 +30,14 @@ export function VarSuggestMenu({
   onPick: (name: string) => void
   onHover: (index: number) => void
 }) {
+  const ref = usePopupEntry<HTMLDivElement>()
   const shown = items.slice(0, MAX_VISIBLE)
   if (shown.length === 0) return null
   return (
     <div
       role="listbox"
+      ref={ref}
+      data-popup-motion="menu"
       aria-label="变量名候选"
       style={style}
       className="absolute z-50 min-w-56 overflow-hidden rounded-xl border border-border/80 bg-popover/88 backdrop-blur-2xl text-popover-foreground shadow-2xl ring-1 ring-white/10 dark:ring-white/5"

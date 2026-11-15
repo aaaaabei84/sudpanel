@@ -147,6 +147,7 @@ public class ReportService {
     /** CSV 单元格转义（RFC 4180）：含逗号/双引号/换行的字段用双引号包裹，内部双引号翻倍。 */
     private static String csvCell(String s) {
         if (s == null) return "";
+        if (!s.stripLeading().isEmpty() && "=+-@".indexOf(s.stripLeading().charAt(0)) >= 0) s = "'" + s;
         // 仅当字段含逗号/引号/换行时才需要加引号包裹；普通字段保持原样，文件更简洁
         if (s.contains(",") || s.contains("\"") || s.contains("\n")) {
             // 引号翻倍是 CSV 标准转义："" 表示一个普通引号

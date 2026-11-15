@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { req } from '@/lib/api'
+import { PageVisibilityContext } from '@/lib/page-visibility'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
@@ -20,11 +21,12 @@ function TrendPlot({ items, onlyComparable }: { items: Trend['items']; onlyCompa
 const metric = (value: unknown) => typeof value === 'number' ? Number(value.toFixed(2)) : '未知'
 
 export function PerfRunContext({ runId, gameId }: { runId: number; gameId: number | null }) {
+  const visible = useContext(PageVisibilityContext)
   const [open, setOpen] = useState(false), [onlyComparable, setOnlyComparable] = useState(true), [privateFiles, setPrivateFiles] = useState(false)
   const [data, setData] = useState<{ conditions: Conditions; timeline: Timeline; trend: Trend | null } | null>(null)
   const [error, setError] = useState(''), [retry, setRetry] = useState(0), [loading, setLoading] = useState(false)
   useEffect(() => {
-    if (!open) return
+    if (!open || !visible) return
     const controller = new AbortController(); let current = true
     setData(null); setError(''); setLoading(true); setPrivateFiles(false)
     void Promise.all([
@@ -34,7 +36,7 @@ export function PerfRunContext({ runId, gameId }: { runId: number; gameId: numbe
     ]).then(([conditions, timeline, trend]) => { if (current) setData({ conditions, timeline, trend }) })
       .catch(failure => { if (current) setError((failure as Error).message) }).finally(() => { if (current) setLoading(false) })
     return () => { current = false; controller.abort() }
-  }, [open, runId, gameId, onlyComparable, retry])
+  }, [open, visible, runId, gameId, onlyComparable, retry])
   const zip = `/api/perf/runs/${runId}/evidence.zip${privateFiles ? '?includePrivateFiles=true&confirmation=PRIVATE_LOCAL_ONLY' : ''}`
   return <>
     <Button type="button" size="sm" variant="outline" data-testid="perf-context-open" onClick={() => setOpen(true)}>条件、恢复与证据</Button>
@@ -74,13 +76,14 @@ export function PerfRunContext({ runId, gameId }: { runId: number; gameId: numbe
 
 type Layout = { state: string; message: string; current?: { model?: string; width?: number; height?: number; rotation?: number } }
 export function PerfCoordinateProfile({ device, groupId, mode, disabled }: { device: string; groupId: number | null; mode: string; disabled: boolean }) {
+  const visible = useContext(PageVisibilityContext)
   const [open, setOpen] = useState(false), [data, setData] = useState<Layout | null>(null), [error, setError] = useState(''), [confirmed, setConfirmed] = useState(false), [busy, setBusy] = useState(false), [reload, setReload] = useState(0)
   useEffect(() => {
-    if (!open) return
+    if (!open || !visible) return
     let current = true; const controller = new AbortController(); setData(null); setConfirmed(false); setError('')
     void req<Layout>(`/api/perf/coordinate-profile?deviceSerial=${encodeURIComponent(device)}${groupId == null ? '' : `&groupId=${groupId}`}`, undefined, { signal: controller.signal }).then(value => { if (current) setData(value) }).catch(failure => { if (current) setError((failure as Error).message) })
     return () => { current = false; controller.abort() }
-  }, [open, device, groupId, reload])
+  }, [open, visible, device, groupId, reload])
   const bind = async () => {
     if (!confirmed || busy) return
     setBusy(true); setError('')

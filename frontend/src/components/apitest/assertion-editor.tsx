@@ -4,6 +4,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { assertionPath, assertionSource, type AssertionDraft } from '@/lib/apitest-workspace'
 import { SchemaHelper } from './schema-helper'
+import { NativeSelect } from '@/components/ui/native-select'
 
 const OP_GROUPS = [
   ['存在性', [['exists', '存在'], ['notExists', '不存在']]],
@@ -24,13 +25,13 @@ export function AssertionEditor({ rows, onChange }: { rows: AssertionDraft[]; on
     {rows.map((row, i) => {
       const source = assertionSource(row.path)
       return <div key={i} className="grid gap-2 sm:grid-cols-[110px_1fr_120px_1fr_auto]">
-        <select aria-label={`断言来源 ${i + 1}`} className="h-9 rounded-md border bg-background px-2 text-xs" value={source} onChange={e => patch(i, { path: assertionPath(e.target.value, row.path), op: e.target.value === 'ELAPSED' ? 'lte' : e.target.value !== 'BODY' && row.op === 'schema' ? 'equals' : row.op })}><option value="BODY">响应 JSON</option><option value="HEADER">响应头</option><option value="ELAPSED">响应耗时</option></select>
+        <NativeSelect aria-label={`断言来源 ${i + 1}`} className="h-9 rounded-md border bg-background/70 backdrop-blur-md px-2 text-xs" value={source} onChange={e => patch(i, { path: assertionPath(e.target.value, row.path), op: e.target.value === 'ELAPSED' ? 'lte' : e.target.value !== 'BODY' && row.op === 'schema' ? 'equals' : row.op })}><option value="BODY">响应 JSON</option><option value="HEADER">响应头</option><option value="ELAPSED">响应耗时</option></NativeSelect>
         <Input aria-label={`断言路径 ${i + 1}`} disabled={source === 'ELAPSED'} placeholder={source === 'HEADER' ? 'Content-Type' : 'data.token；留空=响应根'} value={source === 'HEADER' ? row.path.slice(7) : source === 'ELAPSED' ? '耗时（毫秒）' : row.path} onChange={e => patch(i, { path: assertionPath(source, e.target.value) })} />
-        <select aria-label={`断言条件 ${i + 1}`} className="h-9 rounded-md border bg-background px-2 text-xs" value={row.op} onChange={e => patch(i, { op: e.target.value })}>{OP_GROUPS.map(([group, ops]) => {
+        <NativeSelect aria-label={`断言条件 ${i + 1}`} className="h-9 rounded-md border bg-background/70 backdrop-blur-md px-2 text-xs" value={row.op} onChange={e => patch(i, { op: e.target.value })}>{OP_GROUPS.map(([group, ops]) => {
           const available = ops.filter(([op]) => (source !== 'ELAPSED' || ['gt', 'gte', 'lt', 'lte', 'equals'].includes(op)) && (op !== 'schema' || source === 'BODY'))
           return available.length > 0 ? <optgroup key={group} label={group}>{available.map(([op, label]) => <option key={op} value={op}>{label}</option>)}</optgroup> : null
-        })}</select>
-        {row.op === 'schema' ? <textarea aria-label={`断言Schema ${i + 1}`} className="h-32 w-full rounded border bg-background p-2 font-mono text-xs" value={row.expect} placeholder='{"type":"object"}' onChange={event => patch(i, { expect: event.target.value })} /> : row.op === 'type' ? <select aria-label={`期望类型 ${i + 1}`} className="h-9 rounded-md border bg-background px-2 text-xs" value={row.expect} onChange={e => patch(i, { expect: e.target.value })}><option value="">选择类型</option>{['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'].map(t => <option key={t}>{t}</option>)}</select> : <Input aria-label={`断言期望 ${i + 1}`} disabled={['exists', 'notExists'].includes(row.op)} value={row.expect} placeholder={row.op === 'regex' ? '^pattern$' : '期望值'} onChange={e => patch(i, { expect: e.target.value })} />}
+        })}</NativeSelect>
+        {row.op === 'schema' ? <textarea aria-label={`断言Schema ${i + 1}`} className="h-32 w-full rounded border bg-background p-2 font-mono text-xs" value={row.expect} placeholder='{"type":"object"}' onChange={event => patch(i, { expect: event.target.value })} /> : row.op === 'type' ? <NativeSelect aria-label={`期望类型 ${i + 1}`} className="h-9 rounded-md border bg-background/70 backdrop-blur-md px-2 text-xs" value={row.expect} onChange={e => patch(i, { expect: e.target.value })}><option value="">选择类型</option>{['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'].map(t => <option key={t}>{t}</option>)}</NativeSelect> : <Input aria-label={`断言期望 ${i + 1}`} disabled={['exists', 'notExists'].includes(row.op)} value={row.expect} placeholder={row.op === 'regex' ? '^pattern$' : '期望值'} onChange={e => patch(i, { expect: e.target.value })} />}
         <Button type="button" size="icon" variant="ghost" aria-label={`删除断言 ${i + 1}`} onClick={() => onChange(rows.filter((_, k) => k !== i))}><Trash2 className="size-3.5" /></Button>
       </div>
     })}

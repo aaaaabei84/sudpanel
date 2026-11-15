@@ -232,7 +232,7 @@ public class PerfJudge {
         }
         sb.append(stageMark(ok, stageDeltas));
         return new CheckOutcome(6, "内存增长归因",
-                named ? Verdict.SUSPECT : Verdict.PASS, sb.toString());
+                named ? Verdict.SUSPECT : Verdict.N_A, sb.toString());
     }
 
     /**

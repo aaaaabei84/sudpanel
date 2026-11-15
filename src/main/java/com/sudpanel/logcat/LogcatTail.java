@@ -27,10 +27,8 @@ import java.util.List;
  * 表现就是用户报的「上报缓存隔几秒被自动清掉」。
  * 详见 {@link #diff} 里的那段注释。
  *
- * <h2>为什么整行重复在这里可以忽略</h2>
- * logcat 行的前缀含毫秒时间戳与 pid/tid，**整行完全相同**在实践中不会发生。
- * 万一真出现重复，这里取**最后一次出现**作为分界 —— 代价是可能漏掉一行，
- * 但重复出现本身的前提就不成立，不值得为它把实现复杂化。
+ * <h2>重复锚点</h2>
+ * 同一毫秒内可能出现相同事件文本。无法唯一定位时显式重推窗口，不能静默吞掉后一次事件。
  */
 public final class LogcatTail {
 
@@ -82,7 +80,7 @@ public final class LogcatTail {
         }
         int at = all.lastIndexOf(anchor);
         // 锚点不在了：环形缓冲把它挤掉了。整段给出去，并明确告诉界面这是替换。
-        if (at < 0) {
+        if (at < 0 || all.indexOf(anchor) != at) {
             return new Result(all, lastOf(all), true, all.size());
         }
         List<String> fresh = new ArrayList<>(all.subList(at + 1, all.size()));

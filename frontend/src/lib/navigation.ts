@@ -1,6 +1,6 @@
-export type PanelPage = 'dashboard' | 'verify' | 'apptomg' | 'mgtoapp' | 'perf' | 'apitest' | 'logcat'
+export type PanelPage = 'dashboard' | 'verify' | 'apptomg' | 'mgtoapp' | 'visibility' | 'perf' | 'monitor' | 'apitest' | 'logcat'
 export interface PanelLocation { page: PanelPage; batchId?: number; runId?: number; gameId?: number }
-const pages = new Set<PanelPage>(['dashboard', 'verify', 'apptomg', 'mgtoapp', 'perf', 'apitest', 'logcat'])
+const pages = new Set<PanelPage>(['dashboard', 'verify', 'apptomg', 'mgtoapp', 'visibility', 'perf', 'monitor', 'apitest', 'logcat'])
 export function parsePanelLocation(hash: string): PanelLocation {
   const [rawPage, query = ''] = hash.replace(/^#\/?/, '').split('?', 2)
   const page = pages.has(rawPage as PanelPage) ? rawPage as PanelPage : 'dashboard'

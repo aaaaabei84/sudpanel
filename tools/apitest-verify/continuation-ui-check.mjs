@@ -31,6 +31,7 @@ const injection=String.raw`(()=>{
   if(p==='/api/apitest/cases')return reply([spec]);
   if(p==='/api/apitest/prepare')return reply({message:'隔离错误',requestId:'fixture-diagnostic-1234'},500);
   if(p==='/api/apitest/case-groups'||p==='/api/apitest/scenarios'||p==='/api/apitest/codes')return reply([]);
+  if(p==='/api/apitest/case-groups/ungrouped-environment'&&m==='GET')return reply({envId:null});
   if(p==='/api/apitest/envs')return reply([{id:1,name:'测试环境一',isDefault:true,strictVariables:true},{id:2,name:'测试环境二',isDefault:false}]);
   if(p==='/api/apitest/vars')return reply({base:[{name:'base',value:'https://example.invalid'}],header:[],body:[]});
   if(p==='/api/apitest/sign')return reply({env:Number(u.searchParams.get('envId')||1),enabled:false,hasSecret:false});

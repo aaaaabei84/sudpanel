@@ -106,7 +106,7 @@ c_500 = mkcase("HTTP 500", "/http500", exp_status="200")
 c_nest = mkcase("业务码嵌在 data 里", "/nested", exp_code="101004")
 c_text = mkcase("非 JSON 响应", "/text", exp_code="0")
 c_slow = mkcase("超时用例", "/slow", exp_status="200", timeout=800)
-c_post = mkcase("带请求体", "/ok", method="POST", body='{"userId":"10001","roomId":"9001"}')
+c_post = mkcase("带请求体", "/ok", method="POST", exp_code="0", body='{"userId":"10001","roomId":"9001"}')
 c_count = mkcase("计数器", "/count", exp_code="0")
 print(f"  已建 8 条用例：{c_ok},{c_biz},{c_500},{c_nest},{c_text},{c_slow},{c_post},{c_count}")
 

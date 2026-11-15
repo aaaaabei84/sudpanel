@@ -38,8 +38,8 @@ const close = async () => {
 const cases = [
   // 2026-10-14（需求 #89）：apptomg/mgtoapp 已折叠进「上报校验」，侧边栏不再有这两个按钮。
   // 这条检查关心的是弹窗几何、不是「怎么进页面」，所以改 hash 直达 —— 更稳。
-  { hash: '#/apptomg', button: '历史', name: '自动测试历史', width: 672 },
-  { hash: '#/mgtoapp', button: '测试记录', name: '人工测试记录', width: 672 },
+  { hash: '#/apptomg', button: '测试记录', name: 'APP→MG走查记录', width: 672 },
+  { hash: '#/mgtoapp', button: '测试记录', name: 'MG→APP走查记录', width: 672 },
   { page: '性能测试', button: '排序', name: '游戏排序', width: 512 },
   { page: '性能测试', selector: '[data-testid="perf-game-ids-501"]', name: '游戏推送配置', width: 512 },
   { page: '性能测试', button: '新建分组', name: '新建坐标分组', width: 448 },

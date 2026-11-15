@@ -42,9 +42,10 @@ public final class ApiHistoryExport {
         try {
             StringWriter output = new StringWriter(); XMLStreamWriter xml = XMLOutputFactory.newFactory().createXMLStreamWriter(output);
             xml.writeStartDocument("UTF-8", "1.0"); xml.writeStartElement("testsuites"); xml.writeStartElement("testsuite");
-            attr(xml, "name", includeSecrets?batch.name():replace(batch.name(),secrets)); attr(xml, "tests", execs.size());
+            boolean incomplete = !ApiBatch.DONE.equals(batch.status());
+            attr(xml, "name", includeSecrets?batch.name():replace(batch.name(),secrets)); attr(xml, "tests", execs.size() + (incomplete ? 1 : 0));
             attr(xml, "failures", execs.stream().filter(e -> "FAIL".equals(e.verdict())).count());
-            attr(xml, "errors", execs.stream().filter(e -> "ERROR".equals(e.verdict())).count());
+            attr(xml, "errors", execs.stream().filter(e -> "ERROR".equals(e.verdict())).count() + (incomplete ? 1 : 0));
             attr(xml, "skipped", execs.stream().filter(e -> "SKIP".equals(e.verdict())).count());
             long millis = execs.stream().filter(e -> e.elapsedMs() != null && e.elapsedMs() > 0).mapToLong(ApiExec::elapsedMs).sum(); attr(xml, "time", seconds(millis));
             xml.writeStartElement("properties"); xml.writeEmptyElement("property"); attr(xml, "name", "includeSecrets"); attr(xml, "value", includeSecrets); xml.writeEndElement();
@@ -60,6 +61,13 @@ public final class ApiHistoryExport {
                     xml.writeEndElement();
                 }
                 xml.writeEndElement();
+            }
+            if (incomplete) {
+                xml.writeStartElement("testcase"); attr(xml, "classname", "api.batch"); attr(xml, "name", "批次完整性");
+                xml.writeStartElement("error"); attr(xml, "type", "INCOMPLETE_BATCH");
+                attr(xml, "message", "批次未完整执行：" + batch.status());
+                xml.writeCharacters("仅包含已保存执行，不能代表完整计划通过；批次状态=" + batch.status());
+                xml.writeEndElement(); xml.writeEndElement();
             }
             xml.writeStartElement("system-out"); xml.writeCharacters(xmlSafe(String.join("\n", warnings(execs, includeSecrets)))); xml.writeEndElement();
             xml.writeEndElement(); xml.writeEndElement(); xml.writeEndDocument(); xml.close(); return output.toString();
@@ -89,7 +97,7 @@ public final class ApiHistoryExport {
             for (String key : List.of("path", "op", "ok", "source", "actualTruncated")) if (rule.has(key)) safe.put(key, rule.get(key));
             safe.put("why", "详情已省略"); assertions.add(safe);
         }
-        return new ApiExec(e.id(), e.batchId(), e.caseId(), e.caseName(), e.roundNo(), e.seq(), e.method(), url, e.httpStatus(), e.respCode(), e.codeMeaning(), e.verdict(),
+        return new ApiExec(e.id(), e.batchId(), e.caseId(), replace(e.caseName(),secrets), e.roundNo(), e.seq(), e.method(), url, e.httpStatus(), replace(e.respCode(),secrets), replace(e.codeMeaning(),secrets), e.verdict(),
                 replace(e.reason(), secrets), e.elapsedMs(), e.respBody() == null ? null : "<REDACTED_RESPONSE_BODY>",
                 redactHeaders(e.respHeaders(), secrets, null), redactHeaders(e.reqHeaders(), secrets, nullText(e.method()) + " " + nullText(url)),
                 e.reqBody() == null ? null : "<REDACTED_REQUEST_BODY>", replace(e.error(), secrets), e.ts(), rules == null ? null : ApiRequestEngine.stringify(assertions), ApiRequestEngine.stringify(metadata));

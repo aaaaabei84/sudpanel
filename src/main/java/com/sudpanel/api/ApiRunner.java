@@ -240,6 +240,15 @@ public class ApiRunner {
         return owned(() -> executeIn(spec, environment, bodyOverrides, new ApiRunVariables(), extractors(spec), Map.of(), batchId, roundNo, seq));
     }
 
+    private final ThreadLocal<Boolean> sceneHandshakeGuard=new ThreadLocal<>();
+    /** 显隐写请求等待100 Continue后才发布正文，便于证明握手重连不会重复提交正文。 */
+    public ApiExec executeSceneWithEnvironment(ApiSpec spec,ApiRequestEngine.Environment environment,
+            Map<String,String> overrides,Long batchId,int roundNo,int seq){
+        Boolean previous=sceneHandshakeGuard.get();sceneHandshakeGuard.set(true);
+        try{return executeWithEnvironment(spec,environment,overrides,batchId,roundNo,seq);}
+        finally{if(previous==null)sceneHandshakeGuard.remove();else sceneHandshakeGuard.set(previous);}
+    }
+
     public ApiRequestEngine.Prepared prepare(ApiSpec spec, Long envId) {
         if (spec == null) throw new IllegalArgumentException("请求不能为空");
         var environment = repo.readSnapshot(() -> capture(spec, envId));
@@ -319,14 +328,33 @@ public class ApiRunner {
         next.method(method,dropBody?HttpRequest.BodyPublishers.noBody():old.bodyPublisher().orElse(HttpRequest.BodyPublishers.noBody()));return next.build();
     }
 
-    private HttpResponse<byte[]> awaitResponse(HttpClient client, HttpRequest request, int limit, long deadline) throws Exception {
+    private HttpResponse<byte[]> awaitResponse(HttpClient client, HttpRequest request, int limit, long deadline,
+                                               java.util.concurrent.atomic.AtomicBoolean exchangeStarted) throws Exception {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) throw new java.net.http.HttpTimeoutException("请求总时限已到");
         RequestControl control=requestControl.get();
         if(control!=null&&control.cancelled.get())throw new java.util.concurrent.CancellationException("用户取消请求");
         java.util.concurrent.CompletableFuture<HttpResponse<byte[]>> future;
-        if(control!=null){synchronized(control){if(control.cancelled.get())throw new java.util.concurrent.CancellationException("用户取消请求");control.sent=true;future=client.sendAsync(request,ApiTransport.bounded(limit,"HEAD".equals(request.method())));control.future=future;}}
-        else future=client.sendAsync(request,ApiTransport.bounded(limit,"HEAD".equals(request.method())));
+        var publisher=request.bodyPublisher().orElse(HttpRequest.BodyPublishers.noBody());
+        // 非固定非空正文无法凭发布状态证明安全重发，保守禁止。
+        if(publisher.contentLength()<=0)exchangeStarted.set(true);
+        var tracked=new HttpRequest.BodyPublisher(){
+            public long contentLength(){return publisher.contentLength();}
+            public void subscribe(java.util.concurrent.Flow.Subscriber<? super java.nio.ByteBuffer> subscriber){
+                publisher.subscribe(new java.util.concurrent.Flow.Subscriber<java.nio.ByteBuffer>(){
+                    public void onSubscribe(java.util.concurrent.Flow.Subscription subscription){subscriber.onSubscribe(subscription);}
+                    public void onNext(java.nio.ByteBuffer item){if(item.hasRemaining())exchangeStarted.set(true);subscriber.onNext(item);}
+                    public void onError(Throwable failure){subscriber.onError(failure);}
+                    public void onComplete(){subscriber.onComplete();}
+                });
+            }
+        };
+        HttpRequest.Builder sendingBuilder=HttpRequest.newBuilder(request,(name,value)->true).method(request.method(),tracked);
+        if(Boolean.TRUE.equals(sceneHandshakeGuard.get())&&publisher.contentLength()>0)sendingBuilder.expectContinue(true);
+        HttpRequest sending=sendingBuilder.build();
+        HttpResponse.BodyHandler<byte[]> handler=info->{exchangeStarted.set(true);return ApiTransport.bounded(limit,"HEAD".equals(request.method())).apply(info);};
+        if(control!=null){synchronized(control){if(control.cancelled.get())throw new java.util.concurrent.CancellationException("用户取消请求");control.sent=true;future=client.sendAsync(sending,handler);control.future=future;}}
+        else future=client.sendAsync(sending,handler);
         try { return future.get(remaining, java.util.concurrent.TimeUnit.NANOSECONDS); }
         catch (java.util.concurrent.TimeoutException timeout) {
             future.cancel(true); throw new java.net.http.HttpTimeoutException("响应正文读取超时");
@@ -379,13 +407,16 @@ public class ApiRunner {
 
     /** 数据行与重复轮次各自拥有新的运行变量；场景清理逐行执行。 */
     public ApiBatch startDataBatch(String name, List<Long> ids, Long scenarioId, ApiDataSet.Input input, int interval, int repeats) {
+        return startDataBatch(name, ids, scenarioId, input, interval, repeats, 0);
+    }
+    public ApiBatch startDataBatch(String name, List<Long> ids, Long scenarioId, ApiDataSet.Input input, int interval, int repeats, int stepIntervalSeconds) {
         if(repeats<1||repeats>1000||interval<0||interval>3600)throw new IllegalArgumentException("数据批次重复次数须为1～1000，行间隔为0～3600秒");
         var data=ApiDataSet.parse(input);var rows=new ArrayList<ApiExecutionPlan.Row>();
         for(int i=0;i<data.rows().size();i++)rows.add(new ApiExecutionPlan.Row(i+1,0,data.rows().get(i),List.of()));
         var plan=repo.readSnapshot(() -> {
-            if(scenarioId!=null)return scenarioPlan(repo.getScenario(scenarioId),name,interval,repeats,rows,"DATA");
+            if(scenarioId!=null)return scenarioPlan(repo.getScenario(scenarioId),name,interval,repeats,rows,"DATA",stepIntervalSeconds);
             var base=casePlan(name,ids,interval,repeats);
-            return new ApiExecutionPlan(1,"DATA",base.name(),base.capturedAt(),base.steps(),rows,repeats,interval,null,null,null);
+            return new ApiExecutionPlan(1,"DATA",base.name(),base.capturedAt(),base.steps(),rows,repeats,interval,null,null,null,stepIntervalSeconds);
         });
         return startFrozenPlan(plan);
     }
@@ -581,9 +612,16 @@ public class ApiRunner {
             metadata.put("cookieMode",spec.options()!=null&&spec.options().transport()!=null?String.valueOf(spec.options().transport().cookieMode()):"OFF");
             int maxRedirects=spec.options()!=null&&spec.options().transport()!=null&&spec.options().transport().maxRedirects()!=null?spec.options().transport().maxRedirects():5;
             boolean digestAttempted=false;String digestChallenge=null;ApiHttpProfiles.Input digestCredentials=null;
-            HttpResponse<byte[]> response;
+            HttpResponse<byte[]> response;boolean responseSeen=false;
             while (true) {
-                response = awaitResponse(client(effectiveKey,request.uri()), request, responseLimit, deadline);
+                var exchangeStarted=new java.util.concurrent.atomic.AtomicBoolean();
+                try{response = awaitResponse(client(effectiveKey,request.uri()), request, responseLimit, deadline,exchangeStarted);}
+                catch(javax.net.ssl.SSLHandshakeException failure){
+                    // 只标记首次HTTP交换前中断的TLS握手。跳转、鉴权和正文超时不得重放初始写请求。
+                    if(Boolean.TRUE.equals(sceneHandshakeGuard.get())&&!responseSeen&&!exchangeStarted.get()&&ApiTlsFailure.interruptedHandshake(failure))metadata.put("retryableTlsHandshake",true);
+                    throw failure;
+                }
+                responseSeen=true;
                 metadata.put("actualHttpVersion",response.version().name());
                 if(response.statusCode()==401&&"DIGEST".equals(built.authType())&&!digestAttempted){
                     digestAttempted=true;var credential=profiles().auth(environment.envId(),spec.options().auth().profileId(),"DIGEST",request.uri());
@@ -668,9 +706,23 @@ public class ApiRunner {
             else if (extracted.stream().anyMatch(e -> e.required() && !e.ok()))
                 reason = "必填响应提取失败：" + extracted.stream().filter(e -> e.required() && !e.ok())
                         .map(e -> e.name() + "（" + e.error() + "）").collect(java.util.stream.Collectors.joining("；"));
+            if (spec.expectCodeIsBlank()) {
+                metadata.put("businessCodeVerified", false);
+                if (reason == null && assertionRules.isEmpty() && code != null) reason = "响应包含业务返回码，但未配置业务期望码或响应断言，业务结果未核验，不能判定通过";
+            } else metadata.put("businessCodeVerified", true);
+            String verdict = reason == null ? ApiExec.PASS : ApiExec.FAIL;
+            var optionalErrors = extracted.stream().filter(e -> !e.required() && !e.ok())
+                    .map(e -> e.name() + "（" + e.error() + "）").toList();
+            if (!optionalErrors.isEmpty()) {
+                String warning = "非必填响应提取失败：" + String.join("；", optionalErrors);
+                executionWarnings.add(warning);
+                reason = reason == null ? warning : reason + "；" + warning;
+            }
+            if (ApiExec.PASS.equals(verdict) && spec.expectCodeIsBlank())
+                reason = (reason == null ? "" : reason + "；") + (assertionRules.isEmpty() ? "仅HTTP传输校验通过，未配置业务判据，业务结果未核验" : "未核验业务返回码，仅按已配置断言判定");
             if(control!=null){synchronized(control){if(control.cancelled.get())throw new java.util.concurrent.CancellationException("用户取消请求");control.finished=true;}}
             return new ApiExec(null, batchId, spec.id(), spec.displayName(), roundNo, seq, built.method(), built.url(),
-                    status, code, meaning, reason == null ? ApiExec.PASS : ApiExec.FAIL, reason, elapsed,
+                    status, code, meaning, verdict, reason, elapsed,
                     ApiExec.truncate(raw), renderHeaders(response), reqHeaders, ApiExec.truncate(body), null, ts,
                     ApiBodyAssert.toJson(judged), ApiRequestEngine.stringify(metadata));
         } catch (Exception e) {
@@ -693,8 +745,11 @@ public class ApiRunner {
     }
 
     public ApiBatch startScenario(long scenarioId, String name, int interval, int repeats) {
+        return startScenario(scenarioId, name, interval, repeats, 0);
+    }
+    public ApiBatch startScenario(long scenarioId, String name, int interval, int repeats, int stepIntervalSeconds) {
         requireRepeats(repeats);
-        var plan=repo.readSnapshot(() -> scenarioPlan(repo.getScenario(scenarioId),name,Math.max(0,interval),repeats,List.of(ApiExecutionPlan.emptyRow()),"SCENARIO"));
+        var plan=repo.readSnapshot(() -> scenarioPlan(repo.getScenario(scenarioId),name,Math.max(0,interval),repeats,List.of(ApiExecutionPlan.emptyRow()),"SCENARIO",stepIntervalSeconds));
         return startFrozenPlan(plan);
     }
 
@@ -733,7 +788,7 @@ public class ApiRunner {
             return "域名解析不了（检查地址拼写，或当前网络是否需要内网/VPN）";
         }
         if (e instanceof javax.net.ssl.SSLException) {
-            return "HTTPS 证书校验失败（核对信任CA、域名、有效期与客户端证书；受管profile不会降级）";
+            return ApiTlsFailure.explain(e);
         }
         return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
     }
@@ -827,7 +882,7 @@ public class ApiRunner {
         StringBuilder sb = new StringBuilder("HTTP ").append(resp.statusCode()).append('\n');
         resp.headers().map().forEach((k, vs) -> {
             if (!k.startsWith(":")) {
-                sb.append(k).append(": ").append(String.join(", ", vs)).append('\n');
+                vs.forEach(v -> sb.append(k).append(": ").append(v).append('\n'));
             }
         });
         return sb.toString();
@@ -956,27 +1011,27 @@ public class ApiRunner {
         if(steps.isEmpty())throw new IllegalArgumentException("没有启用的执行项");
         return new ApiExecutionPlan(1,"CASE",name==null||name.isBlank()?"接口批次":name,at,steps,List.of(ApiExecutionPlan.emptyRow()),repeats,interval,null,null,null);
     }
-    private ApiExecutionPlan scenarioPlan(ApiScenario scenario,String name,int interval,int repeats,List<ApiExecutionPlan.Row> rows,String kind) {
+    private ApiExecutionPlan scenarioPlan(ApiScenario scenario,String name,int interval,int repeats,List<ApiExecutionPlan.Row> rows,String kind,int stepIntervalSeconds) {
         String at=Instant.now().toString();var steps=new ArrayList<ApiExecutionPlan.Step>();
         for(var step:scenario.steps()){
-            ApiStepPolicy.validate(step);var spec=repo.getCase(step.caseId());
+            ApiStepPolicy.validate(step);var spec=repo.scenarioSpec(step);
             if(step.poll()!=null && ApiBodyAssert.parse(spec.asserts()).size()+ApiBodyAssert.parse(step.poll().untilAsserts()).size()>ApiBodyAssert.MAX_RULES)
                 throw new IllegalArgumentException("用例断言与轮询条件合计最多50条");
             steps.add(new ApiExecutionPlan.Step(steps.size()+1,spec,capture(spec,step.envId(),at),step));
         }
-        return new ApiExecutionPlan(1,kind,name==null||name.isBlank()?scenario.name():name,at,steps,rows,repeats,interval,scenario.id(),scenario.name(),null);
+        return new ApiExecutionPlan(1,kind,name==null||name.isBlank()?scenario.name():name,at,steps,rows,repeats,interval,scenario.id(),scenario.name(),null,stepIntervalSeconds);
     }
     private ApiBatch startFrozenPlan(ApiExecutionPlan plan) {
         var batch=repo.writeSnapshot(() -> {
             int rounds=plan.repeatCount()==-1?-1:Math.multiplyExact(plan.repeatCount(),plan.rows().size());
             String mode=plan.dataDriven()?"DATA":rounds==1&&plan.intervalSeconds()==0?"ONCE":"REPEAT";
-            var created=repo.createBatch(plan.name(),mode,plan.steps().stream().map(step->step.spec().id()).toList(),plan.intervalSeconds(),rounds);
+            var created=repo.createBatch(plan.name(),mode,plan.steps().stream().map(step->step.spec().id()).filter(java.util.Objects::nonNull).toList(),plan.intervalSeconds(),rounds);
             repo.saveExecutionPlan(created.id(),plan);return created;
         });
         var stop=new AtomicBoolean();stopFlags.put(batch.id(),stop);
         String scope="api-batch-"+batch.id();resetCookieScope(scope);
         var scopedSteps=plan.steps().stream().map(s->new ApiExecutionPlan.Step(s.seq(),s.spec(),s.environment().withSessionScope(scope),s.scenarioStep())).toList();
-        var scoped=new ApiExecutionPlan(plan.schema(),plan.kind(),plan.name(),plan.capturedAt(),scopedSteps,plan.rows(),plan.repeatCount(),plan.intervalSeconds(),plan.scenarioId(),plan.scenarioName(),plan.sourceBatchId());
+        var scoped=new ApiExecutionPlan(plan.schema(),plan.kind(),plan.name(),plan.capturedAt(),scopedSteps,plan.rows(),plan.repeatCount(),plan.intervalSeconds(),plan.scenarioId(),plan.scenarioName(),plan.sourceBatchId(),plan.stepIntervalSeconds());
         Thread.ofPlatform().daemon(true).name("api-plan-"+batch.id()).start(()->runFrozenPlan(batch.id(),scoped,stop));
         return batch;
     }
@@ -988,19 +1043,19 @@ public class ApiRunner {
     }
     public Map<String,Object> progress(long batchId) {
         var result=new LinkedHashMap<String,Object>();result.put("batch",repo.getBatch(batchId));result.put("running",isRunning(batchId));
-        result.put("current",currentSteps.get(batchId));result.put("lastExecId",repo.lastExecutionId(batchId));return result;
+        result.put("terminalPersistenceFailed",repo.terminalPersistenceFailed(batchId));result.put("current",currentSteps.get(batchId));result.put("lastExecId",repo.lastExecutionId(batchId));return result;
     }
     public ApiPlanReview.Summary plan(long batchId) { return ApiPlanReview.summary(batchId,repo.getExecutionPlan(batchId)); }
     public ApiPlanReview.Difference planDifference(long batchId) { return repo.readSnapshot(() -> ApiPlanReview.difference(batchId,repo.getExecutionPlan(batchId),repo,proxy)); }
     private static void requireSource(String source) { if(!List.of("ORIGINAL","CURRENT").contains(source))throw new IllegalArgumentException("source须为ORIGINAL或CURRENT"); }
     private ApiExecutionPlan currentPlan(ApiExecutionPlan original) {
         if(original.scenarioId()!=null) {
-            var p=scenarioPlan(repo.getScenario(original.scenarioId()),original.name(),original.intervalSeconds(),original.repeatCount(),original.rows(),original.kind());
-            return new ApiExecutionPlan(1,p.kind(),p.name(),p.capturedAt(),p.steps(),p.rows(),p.repeatCount(),p.intervalSeconds(),p.scenarioId(),p.scenarioName(),original.sourceBatchId());
+            var p=scenarioPlan(repo.getScenario(original.scenarioId()),original.name(),original.intervalSeconds(),original.repeatCount(),original.rows(),original.kind(),original.stepIntervalSeconds());
+            return new ApiExecutionPlan(1,p.kind(),p.name(),p.capturedAt(),p.steps(),p.rows(),p.repeatCount(),p.intervalSeconds(),p.scenarioId(),p.scenarioName(),original.sourceBatchId(),p.stepIntervalSeconds());
         }
         var steps=new ArrayList<ApiExecutionPlan.Step>();String at=Instant.now().toString();
         for(var step:original.steps()){var spec=repo.getCase(step.spec().id());steps.add(new ApiExecutionPlan.Step(step.seq(),spec,capture(spec,null,at),step.scenarioStep()));}
-        return new ApiExecutionPlan(1,original.kind(),original.name(),at,steps,original.rows(),original.repeatCount(),original.intervalSeconds(),null,null,original.sourceBatchId());
+        return new ApiExecutionPlan(1,original.kind(),original.name(),at,steps,original.rows(),original.repeatCount(),original.intervalSeconds(),null,null,original.sourceBatchId(),original.stepIntervalSeconds());
     }
     public ApiBatch replay(long batchId,String source,String name,boolean confirmChanges) {
         requireSource(source);if(isRunning(batchId))throw new IllegalStateException("原批次仍在执行，结束后再重放");
@@ -1008,7 +1063,7 @@ public class ApiRunner {
             var original=repo.getExecutionPlan(batchId);var diff=ApiPlanReview.difference(batchId,original,repo,proxy);
             if("CURRENT".equals(source)&&diff.changed()&&!confirmChanges)throw new IllegalArgumentException("当前配置与原计划不同，请先审阅差异并确认");
             var chosen="CURRENT".equals(source)?currentPlan(original):original;
-            return new ApiExecutionPlan(1,chosen.kind(),name==null||name.isBlank()?chosen.name()+" · 重放":name,chosen.capturedAt(),chosen.steps(),chosen.rows(),chosen.repeatCount(),chosen.intervalSeconds(),chosen.scenarioId(),chosen.scenarioName(),batchId);
+            return new ApiExecutionPlan(1,chosen.kind(),name==null||name.isBlank()?chosen.name()+" · 重放":name,chosen.capturedAt(),chosen.steps(),chosen.rows(),chosen.repeatCount(),chosen.intervalSeconds(),chosen.scenarioId(),chosen.scenarioName(),batchId,chosen.stepIntervalSeconds());
         });return startFrozenPlan(plan);
     }
     public ApiPlanReview.RetryPreview retryPreview(long batchId) {
@@ -1033,7 +1088,7 @@ public class ApiRunner {
             selected.forEach((round,seqs)->{int index=(round-1)%original.rows().size();var row=original.rows().get(index);int iteration=row.dataIteration()>0?row.dataIteration():(round-1)/original.rows().size()+1;
                 rows.add(new ApiExecutionPlan.Row(row.dataRowIndex(),iteration,row.data(),original.scenarioId()==null?List.copyOf(seqs):List.of()));});
             var chosen="CURRENT".equals(source)?currentPlan(original):original;
-            return new ApiExecutionPlan(1,chosen.kind(),name==null||name.isBlank()?chosen.name()+" · 失败复跑":name,chosen.capturedAt(),chosen.steps(),rows,1,0,chosen.scenarioId(),chosen.scenarioName(),batchId);
+            return new ApiExecutionPlan(1,chosen.kind(),name==null||name.isBlank()?chosen.name()+" · 失败复跑":name,chosen.capturedAt(),chosen.steps(),rows,1,0,chosen.scenarioId(),chosen.scenarioName(),batchId,chosen.stepIntervalSeconds());
         });return startFrozenPlan(plan);
     }
     private void runFrozenPlan(long batchId,ApiExecutionPlan plan,AtomicBoolean stop) {
@@ -1041,18 +1096,23 @@ public class ApiRunner {
         try {
             outer:for(int iteration=1;plan.repeatCount()==-1||iteration<=plan.repeatCount();iteration++)for(var row:plan.rows()){
                 if(stop.get())break outer;round++;
-                Map<Long,Map<String,String>> variables=new LinkedHashMap<>();boolean halted=false;
+                Map<Long,Map<String,String>> variables=new LinkedHashMap<>();boolean halted=false,normalExecuted=false;
                 try {
                     for(var item:plan.steps()){
-                        var step=item.scenarioStep();if(step!=null&&step.cleanup()||!row.includes(item.seq()))continue;
+                        var step=item.scenarioStep();if(step!=null&&step.isFinalCleanup()||!row.includes(item.seq()))continue;
                         String skip=!item.spec().enabled()?"用例未启用":stop.get()?"用户停止，跳过普通步骤":halted&&step!=null&&!step.independent()?"前置失败，跳过下游步骤":null;
+                        if(skip==null&&normalExecuted&&plan.stepIntervalSeconds()>0){
+                            currentSteps.put(batchId,new CurrentStep(null,item.spec().id(),step==null?null:step.key(),"STEP_INTERVAL",0));
+                            if(!waitStep(plan.stepIntervalSeconds()*1000L,Long.MAX_VALUE,stop,false))skip="用户停止，普通步骤间隔已取消";
+                        }
                         var result=executePlanStep(batchId,plan,item,row,iteration,round,variables,stop,skip,false);
+                        if(skip==null&&!ApiExec.SKIP.equals(result.verdict()))normalExecuted=true;
                         if(step!=null&&((!item.spec().enabled()&&!step.independent())||(skip==null&&!ApiExec.PASS.equals(result.verdict())&&!"CONTINUE".equals(step.onFailure()))))halted=true;
                     }
                 } catch(Exception e){infrastructureFailure=true;}
                 finally {
                     for(var item:plan.steps()){
-                        var step=item.scenarioStep();if(step==null||!step.cleanup())continue;
+                        var step=item.scenarioStep();if(step==null||!step.isFinalCleanup())continue;
                         try {executePlanStep(batchId,plan,item,row,iteration,round,variables,stop,item.spec().enabled()?null:"用例未启用",true);}
                         catch(Exception e){infrastructureFailure=true;}
                     }
@@ -1062,7 +1122,7 @@ public class ApiRunner {
                     if(!waitStep(plan.intervalSeconds()*1000L,Long.MAX_VALUE,stop,false))break outer;
             }
             repo.finishBatch(batchId,infrastructureFailure?ApiBatch.FAILED:stop.get()?ApiBatch.STOPPED:ApiBatch.DONE);
-        }catch(Exception e){repo.finishBatch(batchId,ApiBatch.FAILED);}
+        }catch(Exception e){try{repo.finishBatch(batchId,ApiBatch.FAILED);}catch(Exception storage){log.error("批次 {} 终态保存失败，当前进程显示FAILED，恢复后重试落库",batchId,storage);}}
         finally {resetCookieScope("api-batch-"+batchId);stopFlags.remove(batchId);currentSteps.remove(batchId);}
     }
     private ApiExec executePlanStep(long batchId,ApiExecutionPlan plan,ApiExecutionPlan.Step item,ApiExecutionPlan.Row row,int iteration,int round,
@@ -1072,7 +1132,7 @@ public class ApiRunner {
         var metadata=new LinkedHashMap<String,Object>();metadata.put("planId",batchId);
         if(plan.sourceBatchId()!=null)metadata.put("sourceBatchId",plan.sourceBatchId());
         if(plan.scenarioId()!=null){metadata.put("scenarioId",plan.scenarioId());metadata.put("scenarioName",plan.scenarioName());}
-        if(step!=null){metadata.put("stepKey",step.key());metadata.put("stepName",step.name());metadata.put("independent",step.independent());metadata.put("onFailure",step.onFailure());}
+        if(step!=null){metadata.put("stepKey",step.key());metadata.put("stepName",step.name());metadata.put("independent",step.independent());metadata.put("onFailure",step.onFailure());metadata.put("caseSource",step.caseSnapshot()==null?"LEGACY_REFERENCE":"SCENARIO_COPY");metadata.put("cleanup",step.cleanup());metadata.put("cleanupAtEnd",step.isFinalCleanup());}
         metadata.put("phase",cleanup?"CLEANUP":"NORMAL");
         if(plan.dataDriven()){metadata.put("dataRowIndex",row.dataRowIndex());metadata.put("dataIteration",row.dataIteration()>0?row.dataIteration():iteration);metadata.put("dataRow",row.data());}
         if(skip!=null){extraction.forEach(rule->envVars.remove(rule.name()));var result=skipResult(item,batchId,round,metadata,skip);repo.storeBatchExec(result);return result;}

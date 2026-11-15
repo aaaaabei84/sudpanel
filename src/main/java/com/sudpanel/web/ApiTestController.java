@@ -138,6 +138,28 @@ public class ApiTestController {
         return repo.listCaseGroups();
     }
 
+    public record UngroupedEnvironment(Long envId) {}
+
+    @GetMapping("/case-groups/ungrouped-environment")
+    public UngroupedEnvironment ungroupedEnvironment() {
+        return new UngroupedEnvironment(repo.ungroupedEnvironmentBinding());
+    }
+
+    @PutMapping("/case-groups/ungrouped-environment")
+    public UngroupedEnvironment bindUngroupedEnvironment(@RequestBody UngroupedEnvironment req) {
+        return new UngroupedEnvironment(repo.bindUngroupedEnvironment(req.envId()));
+    }
+
+    @PutMapping("/case-groups/{id}/environment")
+    public ApiCaseGroup bindCaseGroupEnvironment(@PathVariable long id, @RequestBody UngroupedEnvironment req) {
+        return repo.bindCaseGroupEnvironment(id, req.envId());
+    }
+
+    @PostMapping("/case-groups/batch-delete")
+    public Map<String, Object> batchDeleteCaseGroups(@RequestBody BatchIdsRequest req) {
+        return Map.of("ok", true, "deleted", repo.batchDeleteCaseGroups(req.ids()));
+    }
+
     /** 新建分组。名字为空或重名都会被拒，且给出可读原因。 */
     @PostMapping("/case-groups")
     public ApiCaseGroup createCaseGroup(@RequestBody CaseGroupRequest req) {
@@ -177,7 +199,7 @@ public class ApiTestController {
         public SendRequest(ApiSpec spec,Long envId,Map<String,Object> sourceContext){this(spec,envId,sourceContext,false);}
     }
     public record InspectRequest(String body, Map<String, List<String>> headers) {}
-    public record ScenarioRunRequest(String name, Integer repeatCount, Integer intervalSeconds) {}
+    public record ScenarioRunRequest(String name, Integer repeatCount, Integer intervalSeconds, Integer stepIntervalSeconds) {}
 
     @PostMapping("/prepare")
     public ApiRequestEngine.Prepared prepare(@RequestBody SendRequest request) {
@@ -211,7 +233,7 @@ public class ApiTestController {
     }
 
     public record DataRunRequest(String name, List<Long> caseIds, Long scenarioId, com.sudpanel.api.ApiDataSet.Input data,
-                                 Integer intervalSeconds, Integer repeatCount) {}
+                                 Integer intervalSeconds, Integer repeatCount, Integer stepIntervalSeconds) {}
 
     @PostMapping("/data/preview")
     public Map<String, Object> previewData(@RequestBody com.sudpanel.api.ApiDataSet.Input input) {
@@ -222,7 +244,8 @@ public class ApiTestController {
     @PostMapping("/data/run")
     public ApiBatch runData(@RequestBody DataRunRequest request) {
         return runner.startDataBatch(request.name(), request.caseIds(), request.scenarioId(), request.data(),
-                request.intervalSeconds() == null ? 0 : request.intervalSeconds(), request.repeatCount() == null ? 1 : request.repeatCount());
+                request.intervalSeconds() == null ? 0 : request.intervalSeconds(), request.repeatCount() == null ? 1 : request.repeatCount(),
+                request.stepIntervalSeconds() == null ? 0 : request.stepIntervalSeconds());
     }
 
     private static Map<String, Object> variable(String name, String token, List<String> scopes, String description) {
@@ -261,7 +284,8 @@ public class ApiTestController {
     public ApiBatch runScenario(@PathVariable long id, @RequestBody(required = false) ScenarioRunRequest request) {
         return runner.startScenario(id, request == null ? null : request.name(),
                 request == null || request.intervalSeconds() == null ? 0 : request.intervalSeconds(),
-                request == null || request.repeatCount() == null ? 1 : request.repeatCount());
+                request == null || request.repeatCount() == null ? 1 : request.repeatCount(),
+                request == null || request.stepIntervalSeconds() == null ? 0 : request.stepIntervalSeconds());
     }
 
     /**
@@ -309,7 +333,7 @@ public class ApiTestController {
     public Map<String, Object> batchDetail(@PathVariable long id) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("batch", repo.getBatch(id));
-        m.put("execs", repo.listExecsByBatch(id));
+        m.put("execs", repo.listExecsByBatch(id).stream().map(repo::refreshDisplay).toList());
         m.put("running", runner.isRunning(id));
         return m;
     }
@@ -327,7 +351,7 @@ public class ApiTestController {
     /** 最近的不属于任何批次的单条试跑记录。 */
     @GetMapping("/execs/recent")
     public List<ApiExec> recentExecs(@RequestParam(defaultValue = "20") int limit) {
-        return repo.listRecentAdhoc(Math.min(Math.max(limit, 1), 200));
+        return repo.listRecentAdhoc(Math.min(Math.max(limit, 1), 200)).stream().map(repo::refreshDisplay).toList();
     }
 
     /**
@@ -339,7 +363,7 @@ public class ApiTestController {
     @GetMapping(value = "/batches/{id}/export", produces = "text/csv;charset=UTF-8")
     public ResponseEntity<byte[]> exportBatch(@PathVariable long id) {
         ApiBatch batch = repo.getBatch(id);
-        List<ApiExec> execs = repo.listExecsByBatch(id);
+        List<ApiExec> execs = repo.listExecsByBatch(id).stream().map(repo::reportSafeExec).toList();
         StringBuilder sb = new StringBuilder("\uFEFF"); // BOM：Excel 直接双击不乱码
         sb.append("轮次,序号,用例,方法,地址,HTTP状态码,业务返回码,返回码释义,判定,原因,耗时ms,时间\n");
         for (ApiExec e : execs) {

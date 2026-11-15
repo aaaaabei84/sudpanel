@@ -139,7 +139,8 @@ class ApiPostmanSkipInvalidTest {
             var result = imports.commit(new ApiImportService.CommitRequest("POSTMAN", source, environment, null, 1L, null, true));
             assertThat(hits).hasValue(0);
             var execution = new ApiRunner(repo, new CodeDictionary(repo), "").send(repo.getCase(result.caseIds().getFirst()), result.envId(), null);
-            assertThat(execution.verdict()).isEqualTo("PASS");
+            assertThat(execution.verdict()).isEqualTo("FAIL");
+            assertThat(execution.reason()).contains("未配置业务期望码", "未核验");
             assertThat(hits).hasValue(1);
             assertThat(wire.get()).isEqualTo(raw.replace("{{credential}}", "FICTIONAL_WIRE_SECRET").getBytes(StandardCharsets.UTF_8));
             assertThat(repo.getCase(result.caseIds().getFirst()).body()).isEqualTo(raw);

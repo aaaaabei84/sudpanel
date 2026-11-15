@@ -78,7 +78,7 @@ class ApiHttpWorkbenchTest {
 
     ApiSpec request(String path, String body, ApiRequestOptions options) {
         return new ApiSpec(null, path, "POST", endpoint + path, "{}", body, null, "200", null,
-                2000, false, true, null, null, options);
+                2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", options);
     }
     ApiRequestOptions options(String type, ApiRequestOptions.Auth auth, List<ApiExtractor> extractors) {
         return new ApiRequestOptions(type, List.of(), auth, extractors);
@@ -101,7 +101,7 @@ class ApiHttpWorkbenchTest {
         long env = repo.createEnv("draft-env").id();
         repo.saveVars(env, List.of(new ApiVariables.Var("host", endpoint)), List.of(), List.of());
         var spec = new ApiSpec(null, "draft", "POST", "{{host}}/draft#ignored", "{}", "{\"id\":\"{{$uuid}}\"}",
-                null, "200", null, 2000, false, true, null, null,
+                null, "200", null, 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]",
                 new ApiRequestOptions("JSON", List.of(new ApiRequestOptions.Param("名字", "空 格&", true)), auth("NONE", null), null));
         var preview = runner.prepare(spec, env);
         assertThat(preview.valid()).isTrue(); assertThat(wires).isEmpty();
@@ -148,11 +148,11 @@ class ApiHttpWorkbenchTest {
     @Test void authModesAndStrictJsonHaveUnambiguousWireBehavior() throws Exception {
         repo.saveSignConfig(1, true, "app", "test-key", "nonce", "game");
         var raw = new ApiSpec(null, "manual", "POST", endpoint + "/manual", "{\"authorization\":\"Manual token\"}", "raw",
-                null, "200", null, 2000, false, true, null, null, options("RAW", auth("NONE", null), null));
+                null, "200", null, 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", options("RAW", auth("NONE", null), null));
         assertThat(runner.send(raw, null, null).verdict()).isEqualTo(ApiExec.PASS);
         assertThat(wires.getLast().headers().get("Authorization")).containsExactly("Manual token");
         var bearer = new ApiSpec(null, "bearer", "POST", endpoint + "/bearer", "{\"authorization\":\"old\",\"Authorization\":\"old2\"}", "{}",
-                null, "200", null, 2000, false, true, null, null, options("JSON", auth("BEARER", "new-token"), null));
+                null, "200", null, 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", options("JSON", auth("BEARER", "new-token"), null));
         assertThat(runner.send(bearer, null, null).verdict()).isEqualTo(ApiExec.PASS);
         assertThat(wires.getLast().headers().get("Authorization")).containsExactly("Bearer new-token");
         assertThat(runner.send(request("/invalid", "{bad}", options("JSON", auth("NONE", null), null)), null, null).verdict()).isEqualTo(ApiExec.ERROR);
@@ -277,13 +277,13 @@ class ApiHttpWorkbenchTest {
         assertThat(wires.getLast().headers().get("Authorization")).containsExactly("Basic dXNlcjpwOmFzcw==");
         var key = new ApiRequestOptions.Auth("API_KEY", null, null, null, "k", "x y&", "QUERY");
         var queried = new ApiSpec(null, "key", "POST", endpoint + "/key?k=old&keep=yes", "{}", "discarded",
-                null, "200", null, 2000, false, true, null, null, options("NONE", key, null));
+                null, "200", null, 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", options("NONE", key, null));
         assertThat(runner.send(queried, null, null).verdict()).isEqualTo(ApiExec.PASS);
         assertThat(wires.getLast().query()).isEqualTo("keep=yes&k=x%20y%26");
         assertThat(wires.getLast().body()).isEmpty();
         for (String method : List.of("HEAD", "OPTIONS")) {
             var spec = new ApiSpec(null, method, method, endpoint + "/methods", "{}", null, null,
-                    "200", null, 2000, false, true, null, null, null);
+                    "200", null, 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", null);
             assertThat(runner.send(spec, null, null).verdict()).isEqualTo(ApiExec.PASS);
             assertThat(wires.getLast().method()).isEqualTo(method);
         }
@@ -415,11 +415,11 @@ class ApiHttpWorkbenchTest {
     @Test void previewUsesTheActualRequestValidationAndKeepsMissingVariableDiagnostics() {
         for (String headers : List.of("{\"Host\":\"example.invalid\"}", "{\"X-Invalid\":\"line1\\nline2\"}")) {
             var invalid = new ApiSpec(null, "invalid-header", "GET", endpoint + "/never", headers, null,
-                    null, null, null, 2000, false, true, null, null, null);
+                    null, null, null, 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", null);
             assertThat(runner.prepare(invalid, null).valid()).isFalse();
         }
         var invalidUri = new ApiSpec(null, "invalid-uri", "GET", "http:///no-host", "{}", null,
-                null, null, null, 2000, false, true, null, null, null);
+                null, null, null, 2000, false, true, null, "[{\"path\":\"$response.bytes\",\"op\":\"gte\",\"expect\":\"0\"}]", null);
         assertThat(runner.prepare(invalidUri, null).valid()).isFalse();
         repo.saveVars(1, List.of(), List.of(), List.of(new ApiVariables.Var("known", "resolved")));
         var preview = runner.prepare(request("/{{run.missing}}", "{{known}}", options("RAW", null, null)), null);

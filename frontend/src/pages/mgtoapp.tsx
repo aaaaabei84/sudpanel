@@ -65,6 +65,9 @@ export function MgtoappPage() {
   const [summary, setSummary] = useState<RunSummary | null>(null)
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
+  const actionOwner = useRef<symbol | null>(null)
+  const walkSnapshot = useRef<WalkCurrent | null>(null)
   /** 「测试点管理」弹窗（需求 #45）。原来它是侧边栏上一个独立页面。 */
   const [manageOpen, setManageOpen] = useState(false)
   const timerRef = useRef<number | null>(null)
@@ -156,6 +159,10 @@ export function MgtoappPage() {
       if (version !== pollVersion.current) return
       pollFailures.current = 0
       setPollError(null)
+      const before = walkSnapshot.current
+      if (before?.runId === c.runId && c.status === 'RUNNING'
+        && (before.status !== 'RUNNING' || c.revision < before.revision)) { nextDelay = 0; return }
+      walkSnapshot.current = c
       setCurrent(c)
       // 只在「确实换了一个测试点」或「走查结束」时才收起判定面板、清掉过滤结果。
       //
@@ -170,6 +177,11 @@ export function MgtoappPage() {
       if (c.status !== 'RUNNING' || switchedPoint) {
         setJudgeOpen(false)
         setMatched('')
+        setNote('')
+      }
+      if (c.status === 'RUNNING' && c.pendingLog != null) {
+        setMatched(c.pendingLog || '（无命中日志）')
+        setJudgeOpen(true)
       }
       if (c.status !== 'RUNNING') {
         setBusy(false)
@@ -223,6 +235,7 @@ export function MgtoappPage() {
     setJudgeOpen(false)
     setMatched('')
     setCurrent(null)
+    walkSnapshot.current = null
     // 新一轮走查：清掉上轮记住的点 id，保证第一次轮询一定被当成「换了点」、面板处于收起态
     shownPointIdRef.current = null
     try {
@@ -246,41 +259,37 @@ export function MgtoappPage() {
     }
   }
 
-  const trigger = async () => {
-    if (!runId) return
+  const walkAction = async (kind: 'trigger' | 'skip' | 'judge', result?: 'PASS' | 'FAIL') => {
+    const captured = walkSnapshot.current
+    if (actionOwner.current || !runId || !captured?.current || captured.runId !== runId
+      || captured.status !== 'RUNNING' || !Number.isSafeInteger(captured.revision)) return
+    const owner = Symbol('walk-action')
+    actionOwner.current = owner
+    setActionBusy(true)
+    const version = ++pollVersion.current
+    if (timerRef.current != null) window.clearTimeout(timerRef.current)
+    timerRef.current = null
+    pollRefreshAgain.current = false
+    const action = { expectedPointId: captured.current.id, expectedRevision: captured.revision }
     try {
-      const resp = await api.trigger(runId)
-      if (resp.autoJudged) {
-        await pollWalk(runId)
-      } else {
-        setMatched(resp.matched || '（无命中日志）')
-        setJudgeOpen(true)
+      if (kind === 'trigger') await api.trigger(runId, action)
+      else if (kind === 'skip') await api.skip(runId, action)
+      else await api.judge(runId, result!, note, action)
+      // 操作后统一读取真实当前点；不把迟到的触发日志直接写回旧面板。
+    } catch (e) {
+      if (pollMounted.current && version === pollVersion.current)
+        toast.error(`${kind === 'trigger' ? '触发' : kind === 'skip' ? '跳过' : '判定'}未确认：${(e as Error).message}`)
+    } finally {
+      if (pollMounted.current && version === pollVersion.current) await pollWalk(runId)
+      if (actionOwner.current === owner) {
+        actionOwner.current = null
+        if (pollMounted.current) setActionBusy(false)
       }
-    } catch (e) {
-      toast.error(`触发失败：${(e as Error).message}`)
     }
   }
-
-  const skip = async () => {
-    if (!runId) return
-    try {
-      await api.skip(runId)
-      await pollWalk(runId)
-    } catch (e) {
-      toast.error(`跳过失败：${(e as Error).message}`)
-    }
-  }
-
-  const judge = async (result: 'PASS' | 'FAIL') => {
-    if (!runId) return
-    try {
-      await api.judge(runId, result, note)
-      setNote('')
-      await pollWalk(runId)
-    } catch (e) {
-      toast.error(`判定失败：${(e as Error).message}`)
-    }
-  }
+  const trigger = () => walkAction('trigger')
+  const skip = () => walkAction('skip')
+  const judge = (result: 'PASS' | 'FAIL') => walkAction('judge', result)
 
   const loadHistory = async () => {
     try {
@@ -462,11 +471,11 @@ export function MgtoappPage() {
 
             {!judgeOpen ? (
               <div className="flex items-center gap-2">
-                <Button onClick={() => void trigger()}>
+                <Button disabled={actionBusy || !!pollError} onClick={() => void trigger()}>
                   <ArrowRight className="mr-1 h-4 w-4" />
                   下一个
                 </Button>
-                <Button variant="outline" onClick={() => void skip()}>
+                <Button disabled={actionBusy || !!pollError} variant="outline" onClick={() => void skip()}>
                   <SkipForward className="mr-1 h-4 w-4" />
                   跳过
                 </Button>
@@ -479,15 +488,16 @@ export function MgtoappPage() {
                   fields={extractSchemaFields(p.dataSchema)}
                 />
                 <div className="flex items-center gap-2">
-                  <Button onClick={() => void judge('PASS')}>
+                  <Button disabled={actionBusy || !!pollError} onClick={() => void judge('PASS')}>
                     <Check className="mr-1 h-4 w-4" />
                     通过
                   </Button>
-                  <Button variant="destructive" onClick={() => void judge('FAIL')}>
+                  <Button disabled={actionBusy || !!pollError} variant="destructive" onClick={() => void judge('FAIL')}>
                     <X className="mr-1 h-4 w-4" />
                     失败
                   </Button>
                   <Input
+                    disabled={actionBusy}
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                     placeholder="备注（可选）"

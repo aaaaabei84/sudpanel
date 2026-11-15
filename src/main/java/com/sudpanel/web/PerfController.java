@@ -262,10 +262,7 @@ public class PerfController {
             if (n <= 0) throw new IllegalStateException("全局人机数量必须大于 0；单个游戏可另配 0 人机");
             com.sudpanel.perf.AiPlayers.requireValidCounts(1, n);
         }
-        repo.putSetting(PerfRepository.SETTING_AI_CASE_BATCH, req.caseBatch());
-        repo.putSetting(PerfRepository.SETTING_AI_CASE_START, req.caseStart());
-        repo.putSetting(PerfRepository.SETTING_AI_CASE_END, req.caseEnd());
-        repo.putSetting(PerfRepository.SETTING_AI_CASE_CLEAR, req.caseClear());
+        // 四步绑定由性能模块独立目录统一保存，旧页面的迟到配置不能覆盖它。
         repo.putSetting(PerfRepository.SETTING_AI_COUNT, req.aiCount());
         // 对局提前结束关键字（v1.9.4 #78）：前后空格一律去掉 —— 那一列是给
         // logcat 做 contains 比对的，多一个空格就永远命中不了，而且现象是「静默不生效」

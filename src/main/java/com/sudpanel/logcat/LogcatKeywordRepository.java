@@ -3,8 +3,6 @@ package com.sudpanel.logcat;
 import java.time.Instant;
 import java.util.List;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -33,8 +31,6 @@ import org.springframework.stereotype.Repository;
  */
 @Repository
 public class LogcatKeywordRepository {
-
-    private static final Logger log = LoggerFactory.getLogger(LogcatKeywordRepository.class);
 
     /** 关键字本体与注释各自的最大长度。防的是粘贴进来一整段日志（界面上会撑爆下拉）。 */
     public static final int MAX_KEYWORD_LEN = 200;
@@ -126,8 +122,37 @@ public class LogcatKeywordRepository {
                 "SELECT id, keyword, note FROM logcat_keyword WHERE keyword = ?",
                 (rs, i) -> new Keyword(rs.getLong("id"), rs.getString("keyword"), rs.getString("note")),
                 keyword);
-        log.info("保存过滤关键字：{}", keyword);
         return saved;
+    }
+
+    /** 管理表中的新增只创建，不把重名条目的备注覆盖掉；旧保存接口仍可显式沿用 upsert。 */
+    public Keyword create(String rawKeyword, String rawNote) {
+        String keyword = rawKeyword == null ? "" : rawKeyword.trim();
+        if (keyword.isEmpty()) throw new IllegalStateException("关键字不能为空");
+        if (keyword.length() > MAX_KEYWORD_LEN) throw new IllegalStateException("关键字最多200个字符");
+        int inserted = jdbc.update("INSERT INTO logcat_keyword(keyword,note,updated_at) "
+                + "SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM logcat_keyword WHERE keyword=?)",
+                keyword, normalizeNote(rawNote), Instant.now().toString(), keyword);
+        if (inserted == 0) throw new IllegalStateException("该关键字已存在，请编辑已有条目");
+        return jdbc.queryForObject("SELECT id,keyword,note FROM logcat_keyword WHERE keyword=?",
+                (rs, i) -> new Keyword(rs.getLong("id"),rs.getString("keyword"),rs.getString("note")), keyword);
+    }
+
+    /** 按身份编辑，重名拒绝而不合并或删除另一条记录。 */
+    public Keyword update(long id, String rawKeyword, String rawNote) {
+        String keyword = normalizeKeyword(rawKeyword);
+        if (keyword.isEmpty()) throw new IllegalStateException("关键字不能为空");
+        if (rawKeyword.trim().length() > MAX_KEYWORD_LEN) throw new IllegalStateException("关键字最多200个字符");
+        if (jdbc.update("UPDATE logcat_keyword SET keyword=?,note=?,updated_at=? WHERE id=? "
+                + "AND NOT EXISTS(SELECT 1 FROM logcat_keyword WHERE keyword=? AND id<>?)",
+                keyword, normalizeNote(rawNote), Instant.now().toString(), id, keyword, id) == 0) {
+            Integer present = jdbc.queryForObject("SELECT COUNT(*) FROM logcat_keyword WHERE id=?", Integer.class, id);
+            if (present == null || present == 0)
+                throw new IllegalStateException("这条关键字已不存在，请刷新列表");
+            throw new IllegalStateException("该关键字已存在，请编辑已有条目");
+        }
+        return jdbc.queryForObject("SELECT id,keyword,note FROM logcat_keyword WHERE id=?",
+                (rs, i) -> new Keyword(rs.getLong("id"),rs.getString("keyword"),rs.getString("note")),id);
     }
 
     /**

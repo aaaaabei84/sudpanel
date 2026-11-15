@@ -87,19 +87,37 @@ public class MaintenanceService {
     static void compatible(Connection current,Connection restored)throws Exception{
         var incoming=BackupFiles.counts(restored);
         for(String table:BackupFiles.counts(current).keySet()){
-            if(!(table.startsWith("api_")||table.startsWith("perf_")||table.startsWith("test_")||Set.of("logcat_keyword","maintenance_retention").contains(table)))continue;
+            if(!(table.startsWith("api_")||table.startsWith("perf_")||table.startsWith("test_")||table.startsWith("walkthrough_")||Set.of("ui_appearance","logcat_keyword","maintenance_retention").contains(table)))continue;
             if(!incoming.containsKey(table))throw bad("数据包缺少平台必需表，请使用相同版本重新打包");
             var columns=new HashMap<String,List<Object>>();
             try(var st=restored.createStatement();var rs=st.executeQuery("PRAGMA table_info("+BackupFiles.quote(table)+")")){
-                while(rs.next())columns.put(rs.getString("name"),List.of(Objects.toString(rs.getString("type"),"").toUpperCase(Locale.ROOT),rs.getInt("pk")));
+                while(rs.next())columns.put(rs.getString("name"),List.of(Objects.toString(rs.getString("type"),"").toUpperCase(Locale.ROOT),rs.getInt("pk"),rs.getInt("notnull")));
             }
             try(var st=current.createStatement();var rs=st.executeQuery("PRAGMA table_info("+BackupFiles.quote(table)+")")){
                 while(rs.next()){
                     String name=rs.getString("name");if(table.equals("test_point")&&name.equals("steps"))continue;
-                    if(!Objects.equals(columns.get(name),List.of(Objects.toString(rs.getString("type"),"").toUpperCase(Locale.ROOT),rs.getInt("pk"))))throw bad("数据包必需字段结构不兼容，请使用相同版本重新打包");
+                    if(!Objects.equals(columns.get(name),List.of(Objects.toString(rs.getString("type"),"").toUpperCase(Locale.ROOT),rs.getInt("pk"),rs.getInt("notnull"))))throw bad("数据包必需字段结构不兼容，请使用相同版本重新打包");
                 }
             }
+            if (!uniqueKeys(restored, table).containsAll(uniqueKeys(current, table)))
+                throw bad("数据包必需唯一约束缺失，请使用相同版本重新打包");
         }
+    }
+    private static Set<String> uniqueKeys(Connection connection, String table) throws Exception {
+        var keys = new HashSet<String>();
+        var names = new ArrayList<String>();
+        try (var st = connection.createStatement(); var rs = st.executeQuery("PRAGMA index_list(" + BackupFiles.quote(table) + ")")) {
+            while (rs.next()) if (rs.getInt("unique") == 1 && rs.getInt("partial") == 0) names.add(rs.getString("name"));
+        }
+        for (String name : names) {
+            var columns = new ArrayList<String>();
+            try (var st = connection.createStatement(); var rs = st.executeQuery("PRAGMA index_xinfo(" + BackupFiles.quote(name) + ")")) {
+                while (rs.next()) if (rs.getInt("key") == 1)
+                    columns.add(rs.getString("name") + ":" + rs.getString("coll") + ":" + rs.getInt("desc"));
+            }
+            keys.add(columns.toString());
+        }
+        return keys;
     }
     public Map<String,Object> stage(String value,String confirmed){return stage(value,confirmed,false);}
     Map<String,Object> stageTransfer(String value,String confirmed){return stage(value,confirmed,true);}
@@ -128,21 +146,44 @@ public class MaintenanceService {
             if(table("api_batch_plan"))out.put("api_batch_plan",rows(budget,"SELECT * FROM api_batch_plan WHERE batch_id IN ("+in+") ORDER BY batch_id"));
         }else if(domain.equals("FUNCTION")){if(table("test_result"))out.put("test_result",rows(budget,"SELECT * FROM test_result WHERE run_id IN ("+in+") ORDER BY id"));}
         else{
-            for(String t:List.of("perf_loop","perf_check_result","perf_step_exec","perf_loop_cleanup","perf_run_plan","perf_settlement_check","perf_run_event","perf_run_conditions"))if(table(t))out.put(t,rows(budget,"SELECT * FROM "+t+" WHERE run_id IN ("+in+")"));
+            for(String t:List.of("perf_loop","perf_check_result","perf_step_exec","perf_loop_cleanup","perf_run_plan","perf_settlement_check","perf_run_event","perf_run_conditions","perf_timeline_point","perf_timeline_event"))if(table(t))out.put(t,rows(budget,"SELECT * FROM "+t+" WHERE run_id IN ("+in+")"));
             if(table("perf_sample")&&table("perf_loop"))out.put("perf_sample",rows(budget,"SELECT * FROM perf_sample WHERE loop_id IN (SELECT id FROM perf_loop WHERE run_id IN ("+in+")) ORDER BY id"));
             if(table("perf_loop_quality")&&table("perf_loop"))out.put("perf_loop_quality",rows(budget,"SELECT * FROM perf_loop_quality WHERE loop_id IN (SELECT id FROM perf_loop WHERE run_id IN ("+in+")) ORDER BY loop_id"));
         }
-        if(table("api_file")){
-            var referenced=new java.util.LinkedHashSet<String>();var matcher=java.util.regex.Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
-            var vault=new com.sudpanel.api.ApiPlanVault(jdbc);
-            for(var entry:out.entrySet())for(var row:entry.getValue()){
-                String text=row.values().stream().map(String::valueOf).collect(java.util.stream.Collectors.joining("\n"));
-                if(entry.getKey().equals("api_batch_plan"))text+=vault.decrypt("api-batch",row.get("batch_id").toString(),row.get("sealed_plan").toString());
-                if(entry.getKey().equals("perf_run_plan"))text+=vault.decrypt("perf-run",row.get("run_id").toString(),row.get("plan_json").toString());
-                var m=matcher.matcher(text);while(m.find())referenced.add(m.group());
+        // 附件ID可在两个模块重复；按冻结计划来源取对应正本，不能回退到另一模块。
+        var runFiles=new HashMap<Long,String>();var loopRuns=new HashMap<Long,Long>();
+        var vault=new com.sudpanel.api.ApiPlanVault(jdbc);
+        for(var plan:out.getOrDefault("perf_run_plan",List.of())){
+            String plain=vault.decrypt("perf-run",plan.get("run_id").toString(),plan.get("plan_json").toString());
+            String catalog;
+            try{catalog=BackupFiles.JSON.readTree(plain).path("settings").path("interface.catalog").asText("");}
+            catch(Exception invalid){throw bad("冻结计划无法识别接口附件来源，未清理");}
+            if(!catalog.isEmpty()&&!catalog.equals("PERF_PRIVATE"))throw bad("冻结计划的接口附件来源未知，未清理");
+            runFiles.put(((Number)plan.get("run_id")).longValue(),catalog.isEmpty()?"api_file":"perf_api_file");
+        }
+        for(var loop:out.getOrDefault("perf_loop",List.of()))
+            loopRuns.put(((Number)loop.get("id")).longValue(),((Number)loop.get("run_id")).longValue());
+        var referenced=new LinkedHashMap<String,Set<String>>();
+        var pattern=java.util.regex.Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
+        for(var entry:out.entrySet())for(var row:entry.getValue()){
+            String fileTable="api_file";
+            if(domain.equals("PERF")){
+                Object rawRun=entry.getKey().equals("perf_run")?row.get("id"):row.get("run_id");
+                Long run=rawRun instanceof Number number?number.longValue():null;
+                if(run==null&&row.get("loop_id") instanceof Number loop)run=loopRuns.get(loop.longValue());
+                if(run==null)throw bad("历史记录缺少运行关联，无法确认附件来源，未清理");
+                fileTable=runFiles.getOrDefault(run,"api_file");
             }
-            var files=new ArrayList<Map<String,Object>>();for(String id:referenced)files.addAll(rows(budget,"SELECT * FROM api_file WHERE id=?",id));
-            if(!files.isEmpty())out.put("api_file",files);
+            String text=row.values().stream().map(String::valueOf).collect(java.util.stream.Collectors.joining("\n"));
+            if(entry.getKey().equals("api_batch_plan"))text+=vault.decrypt("api-batch",row.get("batch_id").toString(),row.get("sealed_plan").toString());
+            if(entry.getKey().equals("perf_run_plan"))text+=vault.decrypt("perf-run",row.get("run_id").toString(),row.get("plan_json").toString());
+            var idsForTable=referenced.computeIfAbsent(fileTable,ignored->new LinkedHashSet<>());
+            var matcher=pattern.matcher(text);while(matcher.find())idsForTable.add(matcher.group());
+        }
+        for(var source:referenced.entrySet())if(table(source.getKey())){
+            var files=new ArrayList<Map<String,Object>>();
+            for(String fileId:source.getValue())files.addAll(rows(budget,"SELECT * FROM "+source.getKey()+" WHERE id=?",fileId));
+            if(!files.isEmpty())out.put(source.getKey(),files);
         }
         return out;
     }
@@ -159,12 +200,14 @@ public class MaintenanceService {
             String archiveId=null;var counts=new LinkedHashMap<String,Long>();payload.forEach((k,v)->counts.put(k,(long)v.size()));
             if(Boolean.TRUE.equals(m.get("archive"))){archiveId=UUID.randomUUID().toString();BackupFiles.json(root.resolve("archives").resolve(archiveId+".json"),Map.of("schema",1,"credentialsIncluded",true,"domain",domain,"createdAt",Instant.now().toString(),"tables",payload));}
             // 子表先删，兼容旧库未启用外键的情况；perf的触发器再提供兜底。
-            var names=new ArrayList<>(payload.keySet());Collections.reverse(names);for(String table:names){if(table.equals("api_file"))continue;String pk=table.equals("api_batch_plan")?"batch_id":(table.equals("perf_run_plan")||table.equals("perf_run_conditions"))?"run_id":(table.equals("perf_loop_cleanup")||table.equals("perf_loop_quality"))?"loop_id":"id";for(var row:payload.get(table))jdbc.update("DELETE FROM "+table+" WHERE "+pk+"=?",row.get(pk));}
+            var names=new ArrayList<>(payload.keySet());Collections.reverse(names);for(String table:names){if(table.equals("api_file")||table.equals("perf_api_file"))continue;String pk=table.equals("api_batch_plan")?"batch_id":(table.equals("perf_run_plan")||table.equals("perf_run_conditions"))?"run_id":(table.equals("perf_loop_cleanup")||table.equals("perf_loop_quality"))?"loop_id":"id";for(var row:payload.get(table))jdbc.update("DELETE FROM "+table+" WHERE "+pk+"=?",row.get(pk));}
             if(payload.containsKey("api_file")){
                 if(fileStore==null)throw bad("文件存储未初始化，请重启后重新预览清理");
                 var candidates=payload.get("api_file").stream().map(row->row.get("id").toString()).toList();
                 counts.put("api_file",(long)fileStore.cleanupCandidates(candidates));
             }
+            // 私有附件已随来源表归档，继续保留目录正本供其他私有请求和历史引用。
+            if(payload.containsKey("perf_api_file"))counts.put("perf_api_file",0L);
             Files.deleteIfExists(marker);return new Cleaned(domain,ids.size(),archiveId,counts);
         });});
     });}finally{gate.lock.writeLock().unlock();}}

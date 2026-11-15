@@ -95,7 +95,10 @@ public class ApiController {
      * @param result 判定结果字符串（"pass"/"fail" 等，不区分大小写）
      * @param note   判定备注（原因说明）
      */
-    public record JudgeRequest(String result, String note) {
+    public record WalkRequest(Long expectedPointId, Long expectedRevision) {
+    }
+
+    public record JudgeRequest(String result, String note, Long expectedPointId, Long expectedRevision) {
     }
 
     /**
@@ -322,8 +325,8 @@ public class ApiController {
      * @return 判定结果/命中日志（见 RunService.trigger）
      */
     @PostMapping("/runs/{id}/current/trigger")
-    public Map<String, Object> trigger(@PathVariable long id) {
-        return runs.trigger(id);
+    public Map<String, Object> trigger(@PathVariable long id, @RequestBody WalkRequest req) {
+        return runs.trigger(id, req.expectedPointId(), req.expectedRevision());
     }
 
     /**
@@ -332,8 +335,8 @@ public class ApiController {
      * @return {ok: true}
      */
     @PostMapping("/runs/{id}/current/skip")
-    public Map<String, Object> skip(@PathVariable long id) {
-        runs.skip(id);
+    public Map<String, Object> skip(@PathVariable long id, @RequestBody WalkRequest req) {
+        runs.skip(id, req.expectedPointId(), req.expectedRevision());
         return Map.of("ok", true);
     }
 
@@ -345,7 +348,8 @@ public class ApiController {
      */
     @PostMapping("/runs/{id}/current/judge")
     public Map<String, Object> judge(@PathVariable long id, @RequestBody JudgeRequest req) {
-        runs.judge(id, ResultStatus.valueOf(req.result().toUpperCase()), req.note());
+        if (req.result() == null) throw new IllegalArgumentException("请选择判定结果");
+        runs.judge(id, ResultStatus.valueOf(req.result().toUpperCase()), req.note(), req.expectedPointId(), req.expectedRevision());
         return Map.of("ok", true);
     }
 

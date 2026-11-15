@@ -156,9 +156,18 @@ public class PerfRunService {
     private final PerfEvidenceRepository evidence;
 
     /** 人机对局模式的接口推送（需求 #68）；其余模式用不到，构造器允许为 null。 */
-    private final ApiRunner apiRunner;
+    private ApiRunner apiRunner;
     /** 按 id 取用例（人机对局模式的四条绑定）。 */
-    private final ApiRepository apiRepo;
+    private ApiRepository apiRepo;
+    private PerfApiCatalog interfaceCatalog;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void useInterfaceCatalog(PerfApiCatalog catalog){this.interfaceCatalog=catalog;this.apiRepo=catalog.repo();this.apiRunner=catalog.runner();}
+    @org.springframework.beans.factory.annotation.Autowired
+    private PerfTimelineRecorder timelineRecorder;
+
+    private static void phase(PerfRunState state,String name,Long loopId) {
+        if(state.timeline!=null)state.timeline.phase(state.currentLoop,name,loopId);
+    }
 
     // runs：runId → 内存运行态；run 结束后仍保留在内存供进度查询；进程重启后由数据库兜底
     private final ConcurrentHashMap<Long, PerfRunState> runs = new ConcurrentHashMap<>();
@@ -332,6 +341,7 @@ public class PerfRunService {
         // 一次 run 只捕获一次，重连不会把临时常亮值覆盖成原值。
         public PerfExecutionPlan plan;
         public Integer originalStayOnSetting;
+        private PerfTimelineRecorder.Capture timeline;
         public volatile Long evidenceLoopId;
         public volatile boolean loopEvidenceMissing;
         public volatile int evidenceFailureCount;
@@ -441,6 +451,12 @@ public class PerfRunService {
             throw new IllegalStateException("人机对局模式需要接口测试模块，但接口模块未装配");
         }
         List<ApiSpec> all = apiRepo.listCases();
+        if(interfaceCatalog!=null){
+            interfaceCatalog.validateSelection();
+            Long group=interfaceCatalog.selectedGroupId();
+            if(group==null)throw new IllegalStateException("请在性能测试接口管理中选择用例组");
+            all=all.stream().filter(c->java.util.Objects.equals(c.groupId(),group)).toList();
+        }
         Map<String, String> saved = repo.getSettings(PerfRepository.aiRoomSettingKeys());
         Long batch = resolveCaseRef(saved.get(PerfRepository.SETTING_AI_CASE_BATCH), "批量加入", all);
         Long start = resolveCaseRef(saved.get(PerfRepository.SETTING_AI_CASE_START), "游戏开始", all);
@@ -463,7 +479,7 @@ public class PerfRunService {
             throw new IllegalStateException(
                     "该模式缺接口用例绑定（人机对局与重复开关游戏都靠它驱动）："
                             + String.join("、", missing)
-                            + "。请先在接口测试里建好这几条用例，或在运行控制里手工指定。");
+                            + "。请在性能测试的接口管理中配置当前组的四个步骤。");
         }
         return new AiCaseBinding(batch, start, end, clear);
     }
@@ -673,25 +689,37 @@ public class PerfRunService {
             if(driven) {
                 long[] ids={bindings.batch(),bindings.gameStart(),bindings.gameEnd(),bindings.roomClear()};
                 String[] roles={"推人机","开局","结束游戏","清空房间"};
-                for(int i=0;i<ids.length;i++) { var spec=apiRepo.getCase(ids[i]); requests.put(roles[i],new PerfExecutionPlan.Request(roles[i],spec,apiRunner.snapshotEnvironment(spec,null))); }
+                for(int i=0;i<ids.length;i++) { var spec=apiRepo.getCase(ids[i]); requests.put(roles[i],new PerfExecutionPlan.Request(roles[i],spec,apiRunner.snapshotEnvironment(spec,interfaceCatalog==null?null:interfaceCatalog.selectedEnvironmentId()))); }
             }
             var games=new LinkedHashMap<Long,Map<String,Object>>();
             for(Long id:gameIds) { var game=repo.getGame(id); if(game==null) throw new IllegalStateException("目标游戏不存在"); games.put(id,game); }
             var keys=new ArrayList<>(PerfRepository.aiRoomSettingKeys());keys.add(PerfRepository.SETTING_PERF_TRIM_BASELINE);keys.add(PerfDeviceHealth.TEMP_WARN);keys.add(PerfDeviceHealth.THERMAL_WARN);
             var settings=new LinkedHashMap<>(repo.getSettings(keys));
+            if(interfaceCatalog!=null){
+                settings.put("interface.catalog","PERF_PRIVATE");
+                settings.put(PerfGameParameters.POLICY,PerfGameParameters.VERSION);
+                settings.put("interface.groupId",String.valueOf(interfaceCatalog.selectedGroupId()));
+                settings.put("interface.envId",String.valueOf(interfaceCatalog.selectedEnvironmentId()));
+            }
             settings.put("judge.cpuThreshold",String.valueOf(props.perfCpuThreshold()));settings.put("judge.memGrowthPercent",String.valueOf(props.perfMemGrowthPercent()));
             settings.put("judge.memGrowthAbsMb",String.valueOf(props.perfMemGrowthAbsMb()));settings.put("judge.warmupLoops",String.valueOf(props.perfWarmupLoops()));
             settings.put("judge.attrSharePercent",String.valueOf(props.perfAttrSharePercent()));settings.put("judge.attrMinR2",String.valueOf(props.perfAttrMinR2()));settings.put("judge.reclaimableCacheMb",String.valueOf(props.perfReclaimableCacheMb()));
             var resources=calibration.snapshotResources();
             PerfRunFacts.device(adb,device,resources.get("perf_package")).forEach((key,value)->settings.put("condition."+key,value));
-            if(!driven)try{settings.put("coordinate.layout",new ObjectMapper().writeValueAsString(calibration.recordedLayout(device,groupId)));}catch(Exception failure){throw new IllegalStateException("坐标布局冻结失败",failure);}
+            // driven（NORMAL / AI_ROOM）同样要冻结布局：这两种模式的流程里有"点结束/点退出游戏"，
+              // 而 coordinateLayoutValid 要求计划里必须有 coordinate.layout，缺了就会把
+              // 所有对局内坐标判成"未知"并静默跳过 —— 实测表现为清房后卡 100 多秒靠 recoverToList 盲试。
+              try{settings.put("coordinate.layout",new ObjectMapper().writeValueAsString(calibration.recordedLayout(device,groupId)));}catch(Exception failure){throw new IllegalStateException("坐标布局冻结失败",failure);}
             var coords=new LinkedHashMap<String,List<Integer>>();
             // 保留原冻结输入；接口模式仍优先实时控件树，未绑定的旧缓存不能用于直点。
             calibration.snapshotCoords(device).forEach((key,value)->coords.put(key,List.of(value[0],value[1])));
-            if(!driven) calibration.groupCoordsOf(groupId).forEach((key,value)->coords.put(key,List.of(value[0],value[1])));
+            // 分组坐标同样要对 driven 模式生效：driven 流程要用 perf_exit_game / perf_stop_game 点屏，
+              // 不载入等于把"退出游戏"这一步废掉。分组坐标来自已绑定布局的分组表，不是"未绑定旧缓存"。
+              calibration.groupCoordsOf(groupId).forEach((key,value)->coords.put(key,List.of(value[0],value[1])));
             return new PerfExecutionPlan(1,origin,Instant.now().toString(),mode.name(),loops,seconds,delay,driven?resolveAiCount():null,groupId,
                     gameIds,games,requests,settings,resources,coords,props.perfSampleIntervalMs(),props.perfTapSettleMs(),props.perfPlayingWaitMs(),props.perfMaxConsecutiveInvalid());
         };
+        if(interfaceCatalog!=null)synchronized(interfaceCatalog){return apiRepo.readSnapshot(capture);}
         return apiRepo==null?capture.get():apiRepo.readSnapshot(capture);
     }
     private AiCaseBinding bindingsOf(PerfExecutionPlan plan) {
@@ -810,6 +838,7 @@ public class PerfRunService {
             // 同一 run 内被测进程不重启，前序游戏结束后的内存状态可能影响后续基线。
             // 保存前一游戏结束水位，供判定层解释跨游戏比较条件。
             Double priorGameEndBaselineKb = null;
+            var incompleteGames = new LinkedHashMap<Long, String>();
             // 外层循环：按队列顺序逐个游戏处理；任一时刻被 stop 就整体退出
             for (int gi = 0; gi < st.gameIds.size() && !stopped(st); gi++) {
                 st.currentGameIdx = gi;
@@ -838,10 +867,17 @@ public class PerfRunService {
                         st.message = "游戏 " + shortName + " 开始";
                     }
                     // 连续无效圈计数：达到配置上限就跳过该游戏，防止坐标彻底失效时无限重试
+                    long period=st.plan==null?props.perfSampleIntervalMs():st.plan.sampleIntervalMs();
+                    double threshold=st.plan==null?props.perfCpuThreshold():st.plan.judgeProperties(props).perfCpuThreshold();
+                    try (var capture=timelineRecorder==null?null:timelineRecorder.open(st.id,gameId,st.device,
+                            resource(st,"perf_package"),period,threshold)) {
+                    st.timeline=capture;
+                    try {
                     int consecutiveInvalid = 0;
                     // 内层循环：把该游戏剩余圈数跑完
                     for (int loop = done + 1; loop <= loopCount && !stopped(st); loop++) {
                         st.currentLoop=loop;
+                        phase(st,"进入",null);
                         // 设备健康门：掉线则等待重连，不占连续无效配额
                         if (!ensureDevice(st)) {
                             // 返回 false 且没被 stop → 说明等待重连超时：标记 ABORTED 并终止整个 run
@@ -870,6 +906,7 @@ public class PerfRunService {
                         // 环境故障（#73/#74）：这一圈根本没跑起来 —— 不留痕、不计无效。
                         // 等环境恢复后重跑同一个圈号；等不到就把整个 run 判 ABORTED（可续跑）。
                         // 敢原地重跑，是因为环境故障的圈记录已被 runAiRoomLoop 删掉，圈数不会虚高。
+                        phase(st,"圈结束："+outcome,null);
                         if (outcome == LoopOutcome.ENV_FAILURE) {
                             if (!waitForEnvironment(st)) {
                                 break; // 环境等待超限或用户已停止：waitForEnvironment 内部已置终态
@@ -897,12 +934,22 @@ public class PerfRunService {
                             // 连续无效达上限：跳过该游戏，避免把整个 run 的时间耗在一个坏游戏上
                             st.message = "游戏 " + shortName + " 连续 "
                                     + consecutiveInvalid + " 圈无效，跳过该游戏";
+                            incompleteGames.put(gameId, shortName + "（连续 " + consecutiveInvalid + " 圈无效）");
                             log.warn("run#{} 游戏 {} 连续 {} 圈无效，跳过", st.id, shortName, consecutiveInvalid);
                             break;
                         }
                     }
+                    } finally {
+                        st.timeline=null;
+                    }
+                    }
+
                 }
-                // 正常模式与人机对局：聚合判定（先删旧结果再算，兼容续跑重算）
+                if (!stopped(st) && repo.loopsOf(st.id, gameId).stream()
+                        .noneMatch(row -> "OK".equals(row.get("status")))) {
+                    incompleteGames.putIfAbsent(gameId, shortName + "（没有有效圈）");
+                }
+                // 正常模式与人机对局：聚合判定（原子更新机器列，保留人工复核）
                 // 仅这两种模式做机器初判：对该游戏全部有效圈聚合判定，写检测结果表。
                 // 条件排除 STOPPED（用户主动停）/INTERRUPTED（启动对账残留无实际执行）；
                 // ABORTED（设备掉线中止）/ERROR 也执行——数据在就有判定参考价值（2026-09-18 修复）
@@ -910,18 +957,15 @@ public class PerfRunService {
                 if ((st.mode == Mode.NORMAL || st.mode == Mode.AI_ROOM)
                         && !"STOPPED".equals(st.status) && !"INTERRUPTED".equals(st.status)
                         && repo.countLoops(st.id, gameId) > 0) {
-                    // 先删旧结果再算：兼容断点续跑后的重新计算，避免重复/陈旧结果
-                    repo.deleteChecks(st.id, gameId);
+                    // 重算兼容断点续跑；保留人工复核和结果行身份
                     List<Map<String, Object>> loops = repo.loopsOf(st.id, gameId);
                     // judge 对每圈数据产出各检测项结论（判定 + 证据），逐条落库。
                     // 第二个参数是「前序游戏结束水位」（v1.2 #16）：判定层会把跨游戏水位标注写进证据串。
                     // 第三个参数是三阶段净增（v1.10.0 #82）：只进证据，不参与判定 —— 它回答的是
                     // 「增量发生在进房 / 局内 / 收尾哪一步」，那是判定回答不了的问题。
                     Map<Long, double[]> stageDeltas = repo.stageDeltas(st.id, gameId);
-                    for (PerfJudge.CheckOutcome c : (st.plan==null?judge:new PerfJudge(st.plan.judgeProperties(props))).judgeNormal(loops, priorGameEndBaselineKb, stageDeltas)) {
-                        repo.insertCheckResult(st.id, gameId, c.checkNo(), c.checkName(),
-                                c.verdict().name(), c.evidence());
-                    }
+                    repo.replaceMachineChecks(st.id, gameId,
+                            (st.plan==null?judge:new PerfJudge(st.plan.judgeProperties(props))).judgeNormal(loops, priorGameEndBaselineKb, stageDeltas));
                     // 「不合格就提示跑对照」（2026-10-12 需求 #88）：
                     // 游戏内性能检测出现**疑似持续增长**时，提示再跑一次「重复开关游戏」。
                     // 为什么这件事值得弹一次通知：单轮数据回答不了「是不是游戏的问题」，
@@ -947,8 +991,9 @@ public class PerfRunService {
             // 导致已完成的 run 被覆写成 STOPPED（终态可回退）。加锁后两处状态迁移串行化。
             synchronized (st) {
                 if (!stopped(st)) {
-                    st.status = "COMPLETED";
-                    st.message = "全部游戏完成";
+                    st.status = incompleteGames.isEmpty() ? "COMPLETED" : "ABORTED";
+                    st.message = incompleteGames.isEmpty() ? "全部游戏完成"
+                            : "运行未完成：" + String.join("；", incompleteGames.values()) + "，请查看无效圈原因";
                 }
             }
         } catch (Exception e) {
@@ -1109,6 +1154,7 @@ public class PerfRunService {
         repo.updateBattery(loopId,startHealth.batteryLevel());
         var diagnostics=new PerfSamplingDiagnostics(startHealth,PerfDeviceHealth.Policy.of(st.plan==null?repo.getSettings(List.of(PerfDeviceHealth.TEMP_WARN,PerfDeviceHealth.THERMAL_WARN)):st.plan.settings()));
         PerfLoopLogWindow loopLogs=null;
+        var roomCleanup = new RoomCleanup(st);
         try {
             // 本游戏的推送身份（需求 #68）：注入用例里的 {{mg_id}} / {{app_id}}。
             // 没填的字段会被 overrideBody 跳过（null=不覆盖），那一项就用接口测试变量里的全局值。
@@ -1116,13 +1162,8 @@ public class PerfRunService {
             if (game == null) {
                 throw new LoopInvalid("游戏记录不存在");
             }
-            Map<String, String> identity = new LinkedHashMap<>();
-            identity.put("mg_id", strOrNull(game.get("mgId")));
-            identity.put("app_id", strOrNull(game.get("appId")));
-            // 房间号也按游戏走（#70）：变量表里那种写死的全局 room_id（联调值「3333」）就是
-            // 「人机全进错房、开局 100500 房间或者玩家不存在」的元凶 —— 游戏配了，
-            // 推送请求里的 {{room_id}} 就换成它的；没配维持全局值（向后兼容）
-            identity.put("room_id", strOrNull(game.get("roomId")));
+            Map<String,String> identity = PerfGameParameters.values(game,st.plan);
+              roomCleanup.identity = identity;
 
             // 推人机的按游戏配置（#70）：真人数 / 人机数 / 人机等级，人机数回退全局；
             // 模板配了就整段替换用例请求体。什么都没配时名单走原文（pushCase 里保证第 1 条真人）
@@ -1162,6 +1203,7 @@ public class PerfRunService {
             // 全是盲的（uiautomator 抓不到控件，等 30 秒必超时），而房间成员本来就全部由接口推送。
             ensureOnListAndTapGame(st, gameName);
             sleep(2000); // 给游戏内页面一个加载时间，到此为止，不做任何界面验证
+            if (stopped(st)) throw new LoopInvalid("已停止，未开始采样");
 
             Integer pid = collector.pidOf(st.device, resource(st,"perf_package"));
             if (pid == null) {
@@ -1170,11 +1212,13 @@ public class PerfRunService {
 
             // ① 接口：推人机（名单含本机账号首位——房间成员全部来自这份接口名单）
             //    带重试（#76）：单次网络抖动先自己吸收掉，别让它变成无效圈
+            roomCleanup.needed = true; // 请求结果未知也可能已经入房，失败时必须尝试收尾。
             ApiExec pushAi = pushAiWithRetry(st, identity, plan);
             if (!ApiExec.PASS.equals(pushAi.verdict())) {
                 // 网络类失败（#73）：本圈从没真正开始过 —— 撤销圈记录，交给外层等环境后重跑。
                 // 不计连续无效，是这次改动最关键的一条：否则一次网络抖动就会吃掉整个游戏的配额。
                 if (ApiExec.isNetworkFailure(pushAi)) {
+                    roomCleanup.close();
                     repo.deleteLoop(loopId);
                     log.warn("run#{} loop{} 接口环境不可达，本圈撤销、待环境恢复后重跑：{}",
                             st.id, loopNo, shortReason(pushAi));
@@ -1183,19 +1227,41 @@ public class PerfRunService {
                 throw new LoopInvalid("推人机失败：" + shortReason(pushAi));
             }
 
+            if (stopped(st)) throw new LoopInvalid("已停止，未开始采样");
+
             // 用只读锚点隔离本圈，避免清空其他功能正在查看的整机日志。
             loopLogs = beginLoopLogs(st);
 
+            // 留同一实际端点/身份的开局前状态，防止把上局残留PLAYING误认成本圈。
+            ApiSpec baselineQuery = roomBaselineQuery(st, identity);
+            String baselineStatus = baselineQuery == null ? "UNKNOWN"
+                    : readRoomStatus(st, baselineQuery, identity, "开局前状态", 2000);
+            roomCleanup.query = baselineQuery;
+            roomCleanup.pendingStart = "PENDING".equals(baselineStatus);
+            if ("PLAYING".equals(baselineStatus) || roomCleanup.pendingStart)
+                throw new LoopInvalid("房间仍有未结束或处理中的对局，未重复开局、未开始采样");
+
             // ② 接口：开局
+            if (stopped(st)) throw new LoopInvalid("已停止，未开始采样");
+            roomCleanup.startUncertain = baselineQuery != null;
             ApiExec pushStart = pushCase(st, st.aiCases.gameStart(), identity, "开局", null);
-            if (!ApiExec.PASS.equals(pushStart.verdict())) {
+            boolean startConfirmed = false;
+            if ("WATING".equals(baselineStatus)
+                    && PerfStartConfirmation.applicable(pushStart) && PerfStartConfirmation.sameRoom(baselineQuery, pushStart)) {
+                startConfirmed = confirmStartedRoom(st, pushStart, identity, roomCleanup);
+                if (startConfirmed) diagnostics.event("START_CONFIRMED_BY_ROOM_STATUS", 0L);
+            }
+            if (startConfirmed) roomCleanup.startUncertain = false;
+            if (!startConfirmed) {
                 if (ApiExec.isNetworkFailure(pushStart)) {
+                    roomCleanup.close();
+                    if (roomCleanup.unresolvedStart) throw new LoopInvalid("开局响应未知，收尾也未确认，已中止；请核对房间");
                     repo.deleteLoop(loopId);
                     log.warn("run#{} loop{} 接口环境不可达（开局），本圈撤销、待环境恢复后重跑：{}",
                             st.id, loopNo, shortReason(pushStart));
                     return LoopOutcome.ENV_FAILURE;
                 }
-                throw new LoopInvalid("开局失败：" + shortReason(pushStart));
+                throw new LoopInvalid("开局未确认实际生效，未开始采样：" + baselineStatus + "；" + shortReason(pushStart));
             }
 
             // 仅新增来源取证，不影响对局状态、采样和推送指令。
@@ -1214,7 +1280,9 @@ public class PerfRunService {
             List<PerfCollector.Sample> samples = new ArrayList<>();
             int points = samplePoints(st,sampleSec);
             long intervalMs=Math.max(1,st.plan==null?props.perfSampleIntervalMs():st.plan.sampleIntervalMs());
+            st.message = "游戏 " + gameName + " 第 " + loopNo + " 圈：已确认开局，正在采样 " + sampleSec + " 秒";
             var schedule=new PerfSamplingSchedule(sampleSec*1000L,intervalMs);
+            phase(st,"局内",loopId);
             Long previousOffset=null;
             // 对局提前结束检测（#78）：关键字由使用者在面板上配，留空 = 不检测（与本版之前行为一致）。
             // 为什么需要它：整段采样是「真实时间墙」，不看游戏里发生了什么 —— 人机若提前打完，
@@ -1229,6 +1297,7 @@ public class PerfRunService {
                 if(!alive(st)||!schedule.hasTime())break;
                 long offset=schedule.offsetMillis();
                 PerfCollector.Sample s=continuousSample(st,pid,diagnostics,schedule.remainingMillis()).timed(offset,previousOffset==null?null:offset-previousOffset);
+                if(st.timeline!=null)st.timeline.primary(s,pid);
                 previousOffset=offset;st.lastSample=s;samples.add(s);diagnostics.sample(s);
                 if(diagnostics.continuity().changed()){diagnostics.event("PROCESS_CHANGED",offset);break;}
                 // 每 EARLY_END_CHECK_EVERY 个点拉一段 logcat，一份日志两用：
@@ -1254,20 +1323,28 @@ public class PerfRunService {
                 }
                 schedule.complete();
             }
-            // 短圈、最后一个周期之后才到达的 ID 都有一次收尾前机会。
-            String finalRound = extractGameRoundId(readLoopLogs(st, loopLogs));
-            if (finalRound != null) roundId = finalRound;
+            boolean samplingInterrupted = stopped(st) && schedule.offsetMillis() < sampleSec * 1000L && !earlyEnd;
             diagnostics.completed(schedule.offsetMillis(),intervalMs,schedule.skippedSlots());
+            // 到采样期限先结束游戏，补读日志和写样本不能额外拉长局内等待。
+            st.message = "游戏 " + gameName + " 第 " + loopNo + " 圈：采样已结束，正在结束游戏和清房";
+            phase(st,"退出",null);
+            String closeNote = roomCleanup.close();
             repo.insertSamples(loopId, samples);
-            if(diagnostics.continuity().changed()){closeRoom(st,identity);throw new LoopInvalid("采样进程已变化，本圈数据不连续，未合并不同进程均值");}
+            if(diagnostics.continuity().changed()){roomCleanup.close();throw new LoopInvalid("采样进程已变化，本圈数据不连续，未合并不同进程均值");}
 
+            // 保留真实采样，但主动停止不能消费完整圈配额；显式续跑会重做此圈。
+            if (samplingInterrupted) {
+                repo.finishLoop(loopId, "INTERRUPTED", "用户停止，未达到计划采样时长；续跑需重做本圈",
+                        null, null, null, null, null, null, null, null, null);
+                return LoopOutcome.INVALID;
+            }
             // watchdog 超时兜底（判据与正常模式一致：采样点数不足 + 已过截止 + 不是用户主动停）
             if (samples.size() < points && !stopped(st)
                     && watchdogExpired(st)) {
                 log.warn("run#{} loop{} 单圈超时（watchdog {}s，采样 {}/{} 点），标 INVALID",
                         st.id, loopNo, LOOP_WATCHDOG_MS / 1000, samples.size(), points);
                 // 超时退出前把对局收掉：开局已推成功的话，不收尾 = 人机继续在手机上打
-                closeRoom(st, identity);
+                roomCleanup.close();
                 captureInvalid(st, gameId, loopNo);
                 repo.finishLoop(loopId, "INVALID",
                         "单圈超时（watchdog " + LOOP_WATCHDOG_MS / 1000 + "s）",
@@ -1282,9 +1359,7 @@ public class PerfRunService {
                 log.warn("run#{} loop{} 对局内采样全失败，标 INVALID", st.id, loopNo);
                 // 停止/异常导致的提前退出：开局已推成功就补收尾（结束+清房），
                 // 否则人机会在手机上继续打到自然结束 —— 表现成「停止了手机还在跑」
-                if (ApiExec.PASS.equals(pushStart.verdict())) {
-                    closeRoom(st, identity);
-                }
+                roomCleanup.close();
                 captureInvalid(st, gameId, loopNo);
                 repo.finishLoop(loopId, "INVALID", "采样全失败（设备异常/进程消失）", null, null, null,
                         null, null, null, null, null, null);
@@ -1293,7 +1368,7 @@ public class PerfRunService {
             }
 
             // ⑤ 接口收尾：先结束游戏、再清空房间（顺序由使用者确认）。失败只记日志，不废掉本圈
-            String closeNote = closeRoom(st, identity);
+            // 补读短圈末尾才到达的ID；收尾控制指令已经发出。
             String closeRound = extractGameRoundId(readLoopLogs(st, loopLogs));
             if (closeRound != null) roundId = closeRound;
             if (!closeNote.isEmpty()) {
@@ -1391,6 +1466,8 @@ public class PerfRunService {
             return LoopOutcome.OK;
         } catch (LoopInvalid e) {
             // 自愈：无效圈可能因坐标缓存过期（app 更新/布局变），清缓存下圈重新学习
+            st.message = "游戏 " + gameName + " 第 " + loopNo + " 圈：" + invalidReason(st, e) + "（正在收尾）";
+            roomCleanup.close();
             calibration.clearCoords();
             captureInvalid(st, gameId, loopNo);
             repo.finishLoop(loopId, "INVALID", invalidReason(st, e), null, null, null,
@@ -1399,6 +1476,8 @@ public class PerfRunService {
             return LoopOutcome.INVALID;
         } catch (Exception e) {
             log.warn("run#{} loop 异常", st.id, e);
+            st.message = "游戏 " + gameName + " 第 " + loopNo + " 圈异常，正在收尾";
+            roomCleanup.close();
             calibration.clearCoords();
             captureInvalid(st, gameId, loopNo);
             repo.finishLoop(loopId, "INVALID", invalidReason(st, new LoopInvalid("异常: " + e.getMessage())),
@@ -1406,6 +1485,7 @@ public class PerfRunService {
             recoverToList(st);
             return LoopOutcome.INVALID;
         } finally {
+            roomCleanup.close();
             try{repo.saveLoopQuality(loopId,diagnostics.summary(PerfDeviceHealth.read(adb,st.device)));}catch(Exception storageFailure){markEvidenceMissing(st,"采样条件");}
             try {if(loopLogs!=null)repo.markLoopRoundEvidence(loopId,loopLogs);else repo.markLoopRoundMissing(loopId,"本圈在建立日志边界前已中断，未采集ID来源");}
             catch(Exception storageFailure) { markEvidenceMissing(st,"对局ID来源"); }
@@ -1534,7 +1614,11 @@ public class PerfRunService {
             // COMPLETE = 最高级别的回收请求（等价于「进程即将被切到后台且内存吃紧」）。
             // 用最高级别是为了把「可回收但没回收」的部分尽量逼出来，让两个基线之差更有意义。
             if(diagnostics!=null){if(diagnostics.continuity().changed())return;var probe=collector.probeProcess(st.device,resource(st,"perf_package"),pid);boolean same=diagnostics.continuity().observe(probe,null);if(!same||probe==null||!"PRESENT".equals(probe.state()))return;}
-            adb.shell(st.device, "am send-trim-memory " + pid + " COMPLETE", 10);
+            var trimmed = adb.shell(st.device, "am send-trim-memory " + pid + " COMPLETE", 10);
+            if (trimmed == null || !trimmed.ok()) {
+                if (diagnostics != null) diagnostics.event("TRIM_COMMAND_FAILED", 0L);
+                throw new IllegalStateException("回收命令失败，未生成回收后基线");
+            }
             sleep(3000); // 等 App 走完 onTrimMemory 的资源释放
             PerfCollector.Sample s = diagnostics==null?collector.sample(st.device,pid):continuousSample(st,pid,diagnostics,20000);
             if (s != null) {
@@ -1643,7 +1727,7 @@ public class PerfRunService {
                 try { AiPlayers.requireValidBodyCount(finalBody); }
                 catch (IllegalStateException invalidCounts) { throw new LoopInvalid(invalidCounts.getMessage()); }
             }
-            ApiExec exec = frozen == null ? apiRunner.execute(spec, identity, null, 0, 0) : apiRunner.executeWithEnvironment(spec,frozen.environment().withSessionScope("perf-run-"+st.id),identity,null,0,0);
+            ApiExec exec = frozen == null ? apiRunner.execute(spec, identity, null, 0, 0) : apiRunner.executeWithEnvironment(spec,PerfGameParameters.apply(frozen.environment(),identity,st.plan).withSessionScope("perf-run-"+st.id),identity,null,0,0);
             recordStepEvidence(st, caseId, stepName, exec);
             log.info("run#{} {}：用例#{}「{}」判定={} {}",
                     st.id, stepName, caseId, spec.displayName(), exec.verdict(),
@@ -1658,6 +1742,98 @@ public class PerfRunService {
         }
     }
 
+
+    private ApiSpec roomBaselineQuery(PerfRunState st, Map<String, String> identity) {
+        try {
+            var frozen = st.plan == null ? null : st.plan.requests().get("开局");
+            ApiSpec source = frozen == null ? apiRepo.getCase(st.aiCases.gameStart()) : frozen.spec();
+            var environment = frozen == null ? apiRunner.snapshotEnvironment(source, null) : PerfGameParameters.apply(frozen.environment(),identity,st.plan);
+            return PerfStartConfirmation.baselineQuery(source, environment, identity);
+        } catch (Exception unavailable) {
+            // 仅禁用模糊返回的兜底；普通开局成功仍沿原有路径执行。
+            return null;
+        }
+    }
+
+    private String readRoomStatus(PerfRunState st, ApiSpec query, Map<String, String> identity, String step, long remainingMs) {
+        if (query == null || remainingMs <= 0) return "UNKNOWN";
+        var bounded = new ApiSpec(query.id(), query.name(), query.method(), query.url(), query.headers(), query.body(),
+                query.note(), query.expectStatus(), query.expectCode(), (int)Math.max(1, Math.min(query.timeoutOrDefault(), remainingMs)),
+                query.insecure(), query.enabled(), query.groupId(), query.asserts(), query.options());
+        var frozen = st.plan == null ? null : st.plan.requests().get("开局");
+        ApiExec checked = frozen == null ? apiRunner.execute(bounded, identity, null, 0, 0)
+                : apiRunner.executeWithEnvironment(bounded, PerfGameParameters.apply(frozen.environment(),identity,st.plan).withSessionScope("perf-run-" + st.id), identity, null, 0, 0);
+        recordStepEvidence(st, st.aiCases.gameStart(), step, checked);
+        return PerfStartConfirmation.status(checked);
+    }
+
+    /** 开局确认只读房态，不重发开局，也不改原接口判定。 */
+    private boolean confirmStartedRoom(PerfRunState st, ApiExec start, Map<String, String> identity, RoomCleanup cleanup) {
+        var frozen = st.plan == null ? null : st.plan.requests().get("开局");
+        ApiSpec source = frozen == null ? apiRepo.getCase(st.aiCases.gameStart()) : frozen.spec();
+        ApiSpec query = PerfStartConfirmation.query(source, start);
+        cleanup.query = query;
+        long deadline = System.nanoTime() + 30_000_000_000L;
+        st.message = "开局请求已返回，正在确认同房间实际进入对局（最多30秒，不重复开局）";
+        for (int attempt = 0; attempt < 30 && !stopped(st) && System.nanoTime() < deadline; attempt++) {
+            String status = readRoomStatus(st, query, identity, "开局状态确认", (deadline-System.nanoTime())/1_000_000L);
+            cleanup.pendingStart = "PENDING".equals(status) || cleanup.pendingStart && "UNKNOWN".equals(status);
+            if (stopped(st)) return false;
+            if ("PLAYING".equals(status)) {
+                log.warn("run#{} loop{} 同房间已确认PLAYING；保留原请求证据，继续性能采样", st.id, st.currentLoop);
+                return true;
+            }
+            long remaining = (deadline-System.nanoTime())/1_000_000L;
+            if (remaining > 0) sleep(Math.min(1000, remaining));
+        }
+        return false;
+    }
+
+    /** 正常圈只收尾一次；PENDING先有界等待落定，避免过早结束后才实际开局。 */
+    private final class RoomCleanup {
+        private final PerfRunState state;
+        private Map<String, String> identity;
+        private boolean needed;
+        private boolean attempted;
+        private boolean pendingStart;
+        private boolean startUncertain;
+        private boolean unresolvedStart;
+        private ApiSpec query;
+        private String note = "";
+        private RoomCleanup(PerfRunState state) { this.state = state; }
+        private String close() {
+            if (needed && !attempted) {
+                attempted = true;
+                boolean unresolved = false;
+                if ((pendingStart || startUncertain) && query != null) {
+                    state.message = "开局仍在处理中，正在等待状态落定后结束清房（最多30秒）";
+                    long deadline = System.nanoTime() + 30_000_000_000L;
+                    unresolved = true;
+                    int waitingReads = 0;
+                    for (int i = 0; i < 30 && System.nanoTime() < deadline; i++) {
+                        String status;
+                        try { status = readRoomStatus(state, query, identity, "收尾前状态确认", (deadline-System.nanoTime())/1_000_000L); }
+                        catch (Exception unreadable) { status = "UNKNOWN"; }
+                        waitingReads = "WATING".equals(status) ? waitingReads + 1 : 0;
+                        if ("PLAYING".equals(status) || waitingReads >= 2) { unresolved = false; break; }
+                        long remaining = (deadline-System.nanoTime())/1_000_000L;
+                        if (remaining > 0) sleep(Math.min(1000, remaining));
+                    }
+                }
+                note = closeRoom(state, identity);
+                unresolvedStart = unresolved;
+                if (unresolved) {
+                    note = "开局处理状态未能确认，无法证明对局已结束；请核对房间" + (note.isEmpty() ? "" : "；" + note);
+                    synchronized (state) { if (!stopped(state)) state.status = "ABORTED"; state.message = note; }
+                    if (evidence != null && state.evidenceLoopId != null) {
+                        try { evidence.cleanup(state.id, state.evidenceLoopId, evidenceGameId(state), "FAILED", note, state.loopEvidenceMissing); }
+                        catch (Exception storageFailure) { markEvidenceMissing(state, "清房确认"); }
+                    }
+                }
+            }
+            return note;
+        }
+    }
 
     /**
      * 一局的收尾：先结束游戏、再清空房间（顺序是使用者确认过的）。
@@ -1775,13 +1951,10 @@ public class PerfRunService {
             if (repo.countLoops(runId, gameId) <= 0) {
                 continue;
             }
-            repo.deleteChecks(runId, gameId);
             List<Map<String, Object>> loops = repo.loopsOf(runId, gameId);
-            for (PerfJudge.CheckOutcome c : frozenJudge.judgeNormal(loops, priorGameEndBaselineKb)) {
-                repo.insertCheckResult(runId, gameId, c.checkNo(), c.checkName(),
-                        c.verdict().name(), c.evidence());
-                total++;
-            }
+            var recalculated = frozenJudge.judgeNormal(loops, priorGameEndBaselineKb, repo.stageDeltas(runId, gameId));
+            repo.replaceMachineChecks(runId, gameId, recalculated);
+            total += recalculated.size();
             priorGameEndBaselineKb = lastOkBaselineKb(loops);
         }
         log.info("run#{} 手动重算聚合判定完成（{} 个游戏 {} 条结论）", runId, gameIds.size(), total);
@@ -1917,6 +2090,7 @@ public class PerfRunService {
             // 记录点开始时刻，用于计算实际延迟
             long t0 = System.currentTimeMillis();
             // 按配置等待（模拟"开局后马上想退"的最恶劣时序）
+            phase(st,"开局中",null);
             sleep(earlyDelay);
 
             // 加载中尽快点「结束游戏」：对局内 dump 必失败，坐标走「分组优先、回落固定坐标」
@@ -1924,6 +2098,7 @@ public class PerfRunService {
             adb.tap(st.device, stopBtn[0], stopBtn[1]);
             log.info("run#{} early-settle 点结束游戏（加载中）", st.id);
             // 实际延迟 = 点开始到点结束的真实间隔（与配置值对比可验证时序是否达标）
+            phase(st,"退出",null);
             long actualDelay = System.currentTimeMillis() - t0;
             // 给崩溃检测/界面恢复留出时间
             sleep(2000);
@@ -2191,51 +2366,28 @@ public class PerfRunService {
             // 恢复不到列表页（可能 app 崩了/前台被抢）：判无效圈
             throw new LoopInvalid("无法回到游戏列表页");
         }
-        // 当前屏找
-        if (tapGameOnScreen(st, itemRid, gameName)) {
+        var result = PerfGameSearch.find(gameName, itemRid, new PerfGameSearch.Device() {
+            public String dump() { return adb.uiDump(st.device); }
+            public void swipe(int x, int fromY, int toY) {
+                var moved = adb.shell(st.device, "input swipe " + x + " " + fromY + " " + x + " " + toY
+                        + " " + PerfGameSearch.SWIPE_MILLIS, 10);
+                if (moved != null && !moved.ok()) throw new IllegalStateException("游戏列表滑动失败");
+            }
+            public void tap(int x, int y) { adb.tap(st.device, x, y); }
+            public void pause(long millis) { sleep(millis); }
+        }, () -> alive(st), System::nanoTime,
+                page -> st.message = "查找游戏 " + gameName + "：已检查 " + page + " 次滚动");
+        if (result == PerfGameSearch.Result.FOUND) {
+            sleep(1000);
             return;
         }
-        // 向下滚找（列表可能在下方）：最多滚 8 屏。循环条件带 !stopped：停止后立即放弃，
-        // 不再拖着执行线程跑完整个查找（那是「停止了却还在跑」的元凶之一）
-        for (int i = 0; i < 8 && !stopped(st); i++) {
-            swipeDown(st.device);
-            sleep(900); // 等滚动稳定
-            if (tapGameOnScreen(st, itemRid, gameName)) {
-                return;
-            }
-        }
-        // 回滚到顶再找一遍：防止初始位置在列表中间导致向下漏扫
-        for (int i = 0; i < 12 && !stopped(st); i++) {
-            swipeUp(st.device);
-            sleep(500);
-        }
-        // 从顶部开始逐屏向下找（最多 12 屏）
-        for (int i = 0; i < 12 && !stopped(st); i++) {
-            if (tapGameOnScreen(st, itemRid, gameName)) {
-                return;
-            }
-            swipeDown(st.device);
-            sleep(900);
-        }
-        // 全部找完没有：判无效圈
-        throw new LoopInvalid("列表中未找到游戏: " + gameName);
-    }
-
-    /** 在当前屏查找目标游戏并点击。
-     * @param itemRid 列表项容器 resource-id
-     * @param gameName 目标游戏完整名（含 (Custom) 后缀）
-     * @return true=找到并已点击 */
-    private boolean tapGameOnScreen(PerfRunState st, String itemRid, String gameName) {
-        // dump 当前屏布局
-        String xml = adb.uiDump(st.device);
-        // 在列表项容器内按文本精确匹配目标游戏，取中心坐标
-        int[] c = locator.locateByText(xml, itemRid, gameName);
-        if (c == null) {
-            return false; // 当前屏没有该游戏
-        }
-        adb.tap(st.device, c[0], c[1]);
-        sleep(1000); // 等页面切换
-        return true;
+        throw new LoopInvalid(switch (result) {
+            case STOPPED -> "游戏查找已停止或本圈超时";
+            case UNREADABLE -> "无法读取游戏列表或滚动区域，请确认列表已加载";
+            case AMBIGUOUS -> "当前列表有多个同名游戏，停止点击，请核对游戏名称";
+            case LIMIT -> "游戏列表查找达到90秒或48次滚动上限: " + gameName;
+            default -> "列表中未找到游戏，请核对完整名称并重新扫描游戏: " + gameName;
+        });
     }
 
     /** 等进大厅（join 按钮出现）；检测加载失败特征。 */

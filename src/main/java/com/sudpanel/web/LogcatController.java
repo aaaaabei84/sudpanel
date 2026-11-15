@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -119,7 +120,8 @@ public class LogcatController {
             return out;
         }
 
-        String dump = adb.logcatTail(serial, tailLines);
+        // 带上上一轮的锚点：后端据此用 -T 只取增量（否则每轮全量 dump，几秒才刷一次）
+        String dump = adb.logcatTail(serial, tailLines, req.anchor());
         LogcatTail.Result r = LogcatTail.diff(dump, req.anchor());
         out.put("lines", r.lines());
         out.put("anchor", r.anchor());
@@ -189,7 +191,8 @@ public class LogcatController {
      * @param keyword 关键字本体（必填，会 trim）
      * @param note    注释（可空）—— 用来记「这个关键字是在找什么问题的」，下拉里显示在关键字旁边
      */
-    public record KeywordSaveRequest(String keyword, String note) {
+    public record KeywordSaveRequest(String keyword, String note, Boolean createOnly) {
+        public KeywordSaveRequest(String keyword, String note) { this(keyword, note, null); }
     }
 
     /** 列出保存过的过滤关键字（按加入顺序）。 */
@@ -213,7 +216,8 @@ public class LogcatController {
     @PostMapping("/keywords")
     public Map<String, Object> saveKeyword(@RequestBody KeywordSaveRequest req) {
         Map<String, Object> out = new LinkedHashMap<>();
-        LogcatKeywordRepository.Keyword saved = keywordRepo.save(
+        LogcatKeywordRepository.Keyword saved = req != null && Boolean.TRUE.equals(req.createOnly())
+                ? keywordRepo.create(req.keyword(), req.note()) : keywordRepo.save(
                 req == null ? null : req.keyword(),
                 req == null ? null : req.note());
         if (saved == null) {
@@ -244,5 +248,11 @@ public class LogcatController {
         }
         out.put("items", keywordRepo.list());
         return out;
+    }
+
+    @PutMapping("/keywords/{id}")
+    public Map<String, Object> updateKeyword(@PathVariable long id, @RequestBody KeywordSaveRequest req) {
+        var saved = keywordRepo.update(id, req == null ? null : req.keyword(), req == null ? null : req.note());
+        return Map.of("ok", true, "item", saved, "items", keywordRepo.list());
     }
 }

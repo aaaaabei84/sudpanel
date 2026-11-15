@@ -1,7 +1,7 @@
 #!/bin/bash
 # 浏览器界面断言（ui-check.mjs）的一键脚本：起无头 Chrome → 起独立实例 → 跑断言 → 全部收掉。
 #
-# 为什么不直接跑 ui-check.mjs：它需要「一个跑着的实例 + 一个开着 CDP 端口 9222 的浏览器」两样东西，
+# 为什么不直接跑 ui-check.mjs：它需要「一个跑着的实例 + 一个开着 专用 CDP 端口 的浏览器」两样东西，
 # 而且这两样必须和断言在**同一次 shell 调用**里起完（沙箱会在一次调用结束时回收该调用内的后台子进程，
 # 分开两次调用只会看到「连接被拒」—— 见 README 踩坑第 2 条）。
 #
@@ -22,7 +22,8 @@ JAR="${SP_JAR:-$PROJ/target/sud-report-panel-${VER}.jar}"
 source "$VDIR/common.sh"
 CHROME="$(resolve_chrome)" || exit 1
 PORT="${SP_PORT:-18799}"
-check_ports "$PORT" 9222 18888 || exit 1
+CDP_PORT="${SP_CDP_PORT:-9224}"
+check_ports "$PORT" "$CDP_PORT" 18888 || exit 1
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/sudpanel-ui-verify.XXXXXX")"
 export SUDPANEL_DATA_DIR="$TMP"
 
@@ -59,6 +60,26 @@ fi
 # 固定本轮制品，Spring Boot 嵌套 jar 仍可能在运行中懒读取。
 cp "$JAR" "$TMP/app.jar" || exit 1
 JAR="$TMP/app.jar"
+# 静态专项也必须使用同一份固定JAR资源，避免另一轮构建清空static时发生混版/404。
+"$PY" - "$JAR" "$TMP/static" <<'PYEOF'
+import pathlib, sys, zipfile
+root = pathlib.Path(sys.argv[2])
+prefix = 'BOOT-INF/classes/static/'
+with zipfile.ZipFile(sys.argv[1]) as jar:
+    for item in jar.infolist():
+        if not item.filename.startswith(prefix) or item.is_dir():
+            continue
+        relative = pathlib.PurePosixPath(item.filename[len(prefix):])
+        if relative.is_absolute() or '..' in relative.parts:
+            raise SystemExit('JAR前端资源路径无效')
+        path = root.joinpath(*relative.parts)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(jar.read(item))
+if not (root / 'index.html').is_file():
+    raise SystemExit('固定JAR未包含前端index.html')
+PYEOF
+[ "$?" -eq 0 ] || exit 1
+export SP_UI_STATIC_ROOT="$TMP/static"
 
 cleanup() {
   echo "--- 收尾 ---"
@@ -74,19 +95,19 @@ trap 'exit 130' INT TERM
 mkdir -p "$TMP/data" "$TMP/profile" "$TMP/config"
 printf '# Empty isolated fixture\n' > "$TMP/config/resource-ids.properties"
 
-echo "=== 1) 起无头 Chrome（CDP 9222）==="
-"$CHROME" --headless=new --disable-background-networking --no-first-run --no-default-browser-check --no-proxy-server \
+echo "=== 1) 起无头 Chrome（CDP $CDP_PORT）==="
+"$CHROME" --headless=new --force-dark-mode --disable-background-networking --no-first-run --no-default-browser-check --no-proxy-server \
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost' --remote-debugging-address=127.0.0.1 \
-  --user-data-dir="$TMP/profile" --remote-debugging-port=9222 \
+  --user-data-dir="$TMP/profile" --remote-debugging-port="$CDP_PORT" \
   --window-size=1440,900 about:blank > "$TMP/chrome.log" 2>&1 &
 CHR=$!
-wait_http http://127.0.0.1:9222/json/version "$CHR" || exit 1
+wait_http http://127.0.0.1:${CDP_PORT}/json/version "$CHR" || exit 1
 for i in $(seq 1 40); do
-  curl -s --noproxy '*' -o /dev/null http://127.0.0.1:9222/json/version && break
+  curl -s --noproxy '*' -o /dev/null http://127.0.0.1:${CDP_PORT}/json/version && break
   sleep 0.5
 done
 echo -n " CDP: "
-curl -s --noproxy '*' http://127.0.0.1:9222/json/version | head -c 90
+curl -s --noproxy '*' http://127.0.0.1:${CDP_PORT}/json/version | head -c 90
 echo
 
 echo
@@ -167,76 +188,87 @@ echo " 已播 4 条用例（用例数 = $(curl -s --noproxy '*' "http://127.0.0.
 
 echo
 echo "=== 3) 跑浏览器界面断言 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/ui-check.mjs"
 RC=$?
+RC_SCENARIO=0
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP="http://127.0.0.1:${CDP_PORT}" \
+  SP_OUTPUT_DIR="$TMP/scenario-private-copy" "$NODE" "$VDIR/scenario-private-copy-ui-check.mjs" || RC_SCENARIO=$?
+[ "$RC_SCENARIO" -ne 0 ] && RC=$RC_SCENARIO
 
 echo "=== 环境切换与保存回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/env-ui-check.mjs"
 RC_ENV=$?
 [ "$RC_ENV" -ne 0 ] && RC=$RC_ENV
 
 echo "=== 性能与批次选择乱序回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/selection-race-ui-check.mjs"
 RC_RACE=$?
 [ "$RC_RACE" -ne 0 ] && RC=$RC_RACE
 
 echo "=== 弹窗宽度与可见区域回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/dialog-layout-ui-check.mjs"
 RC_LAYOUT=$?
 [ "$RC_LAYOUT" -ne 0 ] && RC=$RC_LAYOUT
 
 echo "=== 性能模式标定门槛回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/perf-calibration-ui-check.mjs"
 RC_CALIBRATION=$?
 [ "$RC_CALIBRATION" -ne 0 ] && RC=$RC_CALIBRATION
 
 echo "=== 性能等待状态回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/perf-wait-ui-check.mjs"
 RC_WAIT=$?
 [ "$RC_WAIT" -ne 0 ] && RC=$RC_WAIT
 
 echo "=== 性能进度恢复回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/perf-poll-ui-check.mjs"
 RC_POLL=$?
 [ "$RC_POLL" -ne 0 ] && RC=$RC_POLL
 
 echo "=== 设备刷新失败与乱序回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/device-refresh-ui-check.mjs"
 RC_DEVICE=$?
 [ "$RC_DEVICE" -ne 0 ] && RC=$RC_DEVICE
 
 echo "=== 上报监听跨页面保持回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/logcat-navigation-ui-check.mjs"
 RC_LOGCAT_NAV=$?
 [ "$RC_LOGCAT_NAV" -ne 0 ] && RC=$RC_LOGCAT_NAV
 
 echo "=== 性能冻结计划与历史续作回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   "$NODE" "$VDIR/perf-continuation-ui-check.mjs"
 RC_CONTINUATION=$?
 [ "$RC_CONTINUATION" -ne 0 ] && RC=$RC_CONTINUATION
 
 echo "=== 平台交互、上报级别与命中定位回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   SP_OUTPUT_DIR="$TMP/platform" "$NODE" "$VDIR/platform-ui-check.mjs"
 RC_PLATFORM=$?
 [ "$RC_PLATFORM" -ne 0 ] && RC=$RC_PLATFORM
 
 echo
 echo "=== JSON文件读取与导入交互回归 ==="
-SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:9222 \
+SP_APP_URL="http://127.0.0.1:${PORT}/" SP_CDP=http://127.0.0.1:${CDP_PORT} \
   SP_OUTPUT_DIR="$TMP/import-file" "$NODE" "$VDIR/import-file-ui-check.mjs"
 RC_IMPORT_FILE=$?
 [ "$RC_IMPORT_FILE" -ne 0 ] && RC=$RC_IMPORT_FILE
+
+# 后续都是独立静态实例，及时回收共享浏览器，避免后台夹具持续刷新竞争资源。
+if [ -n "${CHR:-}" ]; then
+  kill "$CHR" 2>/dev/null || true
+  wait "$CHR" 2>/dev/null || true
+  CHR=""
+fi
 
 echo
 echo "=== 性能结果运行长列表滚动保持回归（独立静态实例） ==="
@@ -245,6 +277,38 @@ SP_OUTPUT_DIR="$TMP/perf-analysis" \
   bash "$VDIR/run-platform-ui.sh"
 RC_PERF_ANALYSIS=$?
 [ "$RC_PERF_ANALYSIS" -ne 0 ] && RC=$RC_PERF_ANALYSIS
+
+echo "=== 独立实时CPU与内存监测回归（独立静态实例） ==="
+SP_OUTPUT_DIR="$TMP/perf-live" \
+  SP_PLATFORM_UI_CHECK_SCRIPT="$VDIR/monitor-ui-check.mjs" \
+  bash "$VDIR/run-platform-ui.sh"
+RC_PERF_LIVE=$?
+[ "$RC_PERF_LIVE" -ne 0 ] && RC=$RC_PERF_LIVE
+
+# 每项使用自己的静态服务、Chrome profile和端口；不继承前一脚本的浏览器fixture。
+run_static_ui() {
+  local script="$1" output="$2" port="$3" cdp="$4" gpu="${5:-0}" result
+  echo "=== ${output} 回归（独立静态实例） ==="
+  SP_UI_STATIC_ROOT="$TMP/static" \
+    SP_OUTPUT_DIR="$TMP/$output" SP_PLATFORM_UI_PORT="$port" SP_PLATFORM_UI_CDP_PORT="$cdp" SP_PLATFORM_UI_GPU="$gpu" \
+    SP_PLATFORM_UI_CHECK_SCRIPT="$VDIR/$script" bash "$VDIR/run-platform-ui.sh"
+  result=$?
+  [ "$result" -ne 0 ] && RC=$result
+  return 0
+}
+run_static_ui case-group-ui-check.mjs case-groups 18884 9336
+run_static_ui logcat-keyword-table-ui-check.mjs keyword-table 18885 9337
+run_static_ui monitor-records-ui-check.mjs monitor-records 18886 9338
+run_static_ui async-boundaries-ui-check.mjs async-boundaries 18887 9339
+run_static_ui functional-stability-ui-check.mjs functional-stability 18920 9340
+run_static_ui walkthrough-points-ui-check.mjs walkthrough-points 18891 9341
+run_static_ui ui-options-ui-check.mjs ui-options 18892 9342
+run_static_ui option-refraction-ui-check.mjs option-refraction 18893 9343 1
+run_static_ui jelly-controls-ui-check.mjs jelly-controls 18894 9344 1
+run_static_ui glass-steady-ui-check.mjs glass-steady 18895 9345 1
+run_static_ui ui-polish-ui-check.mjs ui-polish 18896 9346 1
+run_static_ui selection-clarity-ui-check.mjs selection-clarity 18897 9347 1
+run_static_ui page-scene-ui-check.mjs page-scene 18898 9348 1
 
 echo "界面断言返回码 = $RC"
 exit $RC

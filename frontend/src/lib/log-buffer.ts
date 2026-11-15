@@ -71,13 +71,68 @@ export function mergeBuffer(
   reset: boolean,
   maxLines: number,
 ): LogBuffer {
-  const merged = reset ? incoming : [...prev.lines, ...incoming]
-  // total 也要跟着复位：复位后这段流就是「以这批行为开头」的另一段，
+  /*
+   * reset 有**两种**成因，旧实现把它们当成一种处理（一律整段替换）：
+   *
+   *   ① 设备缓冲真的被清空 —— 新段与旧缓冲没有任何重叠；
+   *   ② 增量窗口把上一轮的锚点挤出去了 —— 新段与旧缓冲**有重叠**（窗口滑动）。
+   *
+   * ② 在老实现里的表现就是使用者报的「攒到几千行突然跳回两千行」：整段替换等于把
+   * 之前攒下的历史全丢掉。②的发生频率远高于①（尤其日志产生快、上一轮又慢），
+   * 所以这里按重叠拼接：只把新段里**真正新增**的那部分追加到旧缓冲后面。
+   */
+  const overlap = reset ? tailHeadOverlap(prev.lines, incoming) : 0
+  const appended = overlap > 0 ? incoming.slice(overlap) : incoming
+  const replace = reset && overlap === 0
+  const merged = replace ? incoming : [...prev.lines, ...appended]
+  // total 只在**真替换**时复位：那时这段流就是「以这批行为开头」的另一段，
   // 继续累加会让绝对序号与内容对不上（key 稳定性的根据就没了）。
-  const total = reset ? incoming.length : prev.total + incoming.length
+  const total = replace ? incoming.length : prev.total + appended.length
   const lines =
     maxLines > 0 && merged.length > maxLines ? merged.slice(merged.length - maxLines) : merged
   return { total, lines }
+}
+
+/**
+ * 求「旧缓冲的尾部」与「新段的首部」的最长重叠长度（按行相等比较）。
+ *
+ * <p>用途见 {@link mergeBuffer}：reset 时靠它区分「窗口滑出」与「设备真清空」。
+ *
+ * <p>实现从旧缓冲**末尾往前**找第一处与新段首行相等的位置，再逐行核对 ——
+ * 日志行基本唯一，第一处命中就是真重叠；最坏情况（整段都是重复行）退化为线性扫描，
+ * 由 `maxScan` 兜住（默认 2 万行，与缓冲窗口同量级）。
+ *
+ * @param prev     旧缓冲
+ * @param incoming 新段
+ * @param maxScan  最多往前找多少行
+ * @returns 重叠行数；无重叠返回 0
+ */
+export function tailHeadOverlap(prev: string[], incoming: string[], maxScan = 20000): number {
+  if (prev.length === 0 || incoming.length === 0) {
+    return 0
+  }
+  const head = incoming[0]
+  const start = Math.max(0, prev.length - Math.max(1, maxScan))
+  for (let i = prev.length - 1; i >= start; i--) {
+    if (prev[i] !== head) {
+      continue
+    }
+    const k = prev.length - i
+    if (k > incoming.length) {
+      continue
+    }
+    let same = true
+    for (let j = 1; j < k; j++) {
+      if (prev[i + j] !== incoming[j]) {
+        same = false
+        break
+      }
+    }
+    if (same) {
+      return k
+    }
+  }
+  return 0
 }
 
 /**
@@ -162,4 +217,30 @@ export function browseStart(shownCount: number, want: number | null, pageSize: n
  */
 export function windowLineOffset(buf: LogBuffer, firstShownLinesIndex: number): number {
   return absIndexOf(buf, firstShownLinesIndex)
+}
+
+/**
+ * 设备选择变化时，要不要清掉本地日志缓冲（2026-10-19，修「莫名其妙自动清空」）。
+ *
+ * <h2>为什么不能「一变就清」</h2>
+ * 设备列表是轮询来的，刷新失败时会**按设计**把选中设备清掉（`serial → undefined`）——
+ * 于是 adb 一忙、手机一抖，`serial` 就从 `X` 变成空再变回 `X`。
+ * 旧实现把这种抖动也当成「换设备」，把本地攒下的几千行一起清掉，
+ * 使用者看到的就是「莫名其妙自动清空」。
+ *
+ * <p>只有**在两台真实设备之间切换**时才清：本地缓冲属于那台设备，换机不混日志；
+ * 中途短暂丢失设备不算换机，缓冲保留（重新连上还能接着看）。
+ *
+ * @param prev 上一次的非空设备序列号（从未选过设备时为 null）
+ * @param next 本次的设备序列号（可能为空 = 设备暂时不可见）
+ */
+export function shouldClearBufferOnDeviceChange(
+  prev: string | null,
+  next: string | null | undefined,
+): boolean {
+  const now = (next ?? '').trim()
+  if (now === '') {
+    return false // 设备暂时不可见：不是换机，保留缓冲
+  }
+  return prev != null && prev !== now
 }

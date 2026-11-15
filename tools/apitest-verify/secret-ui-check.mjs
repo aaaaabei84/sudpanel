@@ -81,6 +81,7 @@ const injection=`(()=>{
   if(m!=='GET'){f.unexpected.push({p,m});return reply({message:'Unconfigured mutation forbidden'},409)}
   if(p==='/api/meta')return reply({name:'Schema stats fixture',version:'fixture'});
   if(p==='/api/devices'||p==='/api/apitest/cases'||p==='/api/apitest/case-groups'||p==='/api/apitest/scenarios'||p==='/api/apitest/codes'||p==='/api/apitest/batches/active')return reply([]);
+  if(p==='/api/apitest/case-groups/ungrouped-environment'&&m==='GET')return reply({envId:null});
   if(p==='/api/apitest/envs')return reply([{id:1,name:'fixture environment',isDefault:true}]);
   if(p==='/api/apitest/sign')return reply({enabled:false,hasSecret:false});
   if(p==='/api/apitest/vars')return reply(f.vars);
@@ -126,9 +127,9 @@ try{
  await change('[aria-label="秘密名称"]','unsaved-draft');
  await ev(`(()=>{const d=[...document.querySelectorAll('[role=dialog]')].at(-1);d.querySelector('[data-slot=dialog-close]').setAttribute('data-secret-close','yes');return true})()`);await click('[data-secret-close]');await check('关闭未保存秘密草稿先提示',`document.body.innerText.includes('新引用尚未保存')`);await clickText('放弃新引用');await wait('!document.querySelector("[aria-label=秘密名称]")');
  await navigate('#/apitest?batchId=41');await clickText('历史检索与对比','body');await clickText('详情');await wait(`document.body.innerText.includes('记录 #501')`);
- await check('历史详情默认遮罩已标记秘密',`!document.querySelector('[role=dialog]').innerText.includes('fictional-private-value-384')&&document.querySelector('[role=dialog]').innerText.includes('***')`);
- await ev(`(()=>{const l=[...document.querySelectorAll('label')].find(l=>l.innerText==='显示本机敏感原文');l.querySelector('input').setAttribute('data-reveal','yes');return true})()`);await click('[data-reveal]');await check('显式显示本机原始报文',`document.querySelector('[role=dialog]').innerText.includes('fictional-private-value-384')`);
- await clickText('详情');await wait(`!document.querySelector('[data-reveal]')?.checked`);await check('重读详情清除临时显示授权',`!document.querySelector('[role=dialog]').innerText.includes('fictional-private-value-384')`);
+ await check('历史详情默认遮罩已标记秘密',`!document.querySelector('[data-testid=history-detail-dialog]').innerText.includes('fictional-private-value-384')&&document.querySelector('[data-testid=history-detail-dialog]').innerText.includes('***')`);
+ await ev(`(()=>{const l=[...document.querySelectorAll('label')].find(l=>l.innerText==='显示本机敏感原文');l.querySelector('input').setAttribute('data-reveal','yes');return true})()`);await click('[data-reveal]');await check('显式显示本机原始报文',`document.querySelector('[data-testid=history-detail-dialog]').innerText.includes('fictional-private-value-384')`);
+ await clickText('关闭详情');await wait(`!document.querySelector('[data-testid=history-detail-dialog]')`);await clickText('详情');await wait(`document.querySelector('[data-testid=history-detail-dialog]')?.innerText.includes('记录 #501')&&!document.querySelector('[data-reveal]')?.checked`);await check('重读详情清除临时显示授权',`!document.querySelector('[data-testid=history-detail-dialog]').innerText.includes('fictional-private-value-384')`);
  await navigate('#/apitest');await click('[data-testid=quick-open] [data-slot=card]');await clickText('校验与提取');await clickText('添加提取');await click('[aria-label="敏感提取 1"]');await check('提取规则可独立标记敏感',`document.querySelector('[aria-label="敏感提取 1"]').getAttribute('data-state')==='checked'`);
  await check('全程无真实API或未配置写入',`window.schemaStatsFixture.unexpected.length===0`);await check('CDP未拦截到漏网API',networkApi.length===0);
 }catch(error){checks.push({name:'完整流程',passed:false,error:String(error.stack||error)});console.error(error.stack||error);try{console.error(await ev('JSON.stringify({body:document.body.innerText,fixture:!!window.schemaStatsFixture})'))}catch{}}finally{

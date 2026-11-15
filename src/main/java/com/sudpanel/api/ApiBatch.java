@@ -8,7 +8,7 @@ import java.util.List;
  * @param id              自增 id
  * @param name            批次名称
  * @param mode            ONCE（跑一轮）/ REPEAT（按间隔重复）
- * @param caseIds         本批次包含的用例 id，顺序即执行顺序
+ * @param caseIds         本批次非空的来源用例 id；私有副本可无公共来源，完整步骤以冻结计划为准
  * @param intervalSeconds 每轮之间的间隔秒数；ONCE 时为 0
  * @param repeatCount     重复轮数；-1 表示一直循环直到手动停止
  * @param status          RUNNING / DONE / STOPPED / FAILED / INTERRUPTED

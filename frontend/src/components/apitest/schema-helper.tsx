@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { req } from '@/lib/api'
 import { readImportJson } from './import-json-source'
+import { NativeSelect } from '@/components/ui/native-select'
 
 type Extracted = { schema: string; mediaType: string; status: string; warnings: string[] }
 export function SchemaHelper({ onAppend }: { onAppend: (schema: string) => void }) {
@@ -38,7 +39,7 @@ export function SchemaHelper({ onAppend }: { onAppend: (schema: string) => void 
     <input type="file" accept=".json,application/json" aria-label="选择OpenAPI Schema来源文件" disabled={busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void load(file) }} />
     <textarea aria-label="OpenAPI Schema来源内容" className="h-24 w-full rounded border bg-background p-2 font-mono" placeholder="选择文件或粘贴 OpenAPI JSON" value={document} onChange={event => { invalidate(); setDocument(event.target.value) }} />
     <div className="grid gap-2 sm:grid-cols-[90px_1fr_120px]">
-      <select aria-label="Schema来源方法" value={method} className="h-9 rounded border bg-background px-2" onChange={event => { invalidate(); setMethod(event.target.value) }}>{['get', 'post', 'put', 'patch', 'delete', 'head', 'options'].map(value => <option key={value}>{value}</option>)}</select>
+      <NativeSelect aria-label="Schema来源方法" value={method} className="h-9 rounded border bg-background/70 backdrop-blur-md px-2" onChange={event => { invalidate(); setMethod(event.target.value) }}>{['get', 'post', 'put', 'patch', 'delete', 'head', 'options'].map(value => <option key={value}>{value}</option>)}</NativeSelect>
       <Input aria-label="Schema来源路径" value={path} placeholder="/items/{id}（按文档原路径）" onChange={event => { invalidate(); setPath(event.target.value) }} />
       <Input aria-label="Schema来源响应码" value={status} placeholder="200 / default" onChange={event => { invalidate(); setStatus(event.target.value) }} />
     </div>

@@ -46,3 +46,7 @@ tools/**/*.png
 tools/**/verify-*.json
 tools/**/ui-*.json
 .local-data/
+
+# Local visibility calibration and captured evidence
+config/ui-visibility*.json
+screenshots/

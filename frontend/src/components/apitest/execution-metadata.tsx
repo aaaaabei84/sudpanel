@@ -17,7 +17,7 @@ export function ExecutionMetadata({ text }: { text?: string | null }) {
       {metadata.planId != null && <span>冻结计划 #{String(metadata.planId)}</span>}
       {metadata.sourceBatchId != null && <span>来源批次 #{String(metadata.sourceBatchId)}</span>}
       {metadata.dataRowIndex != null && <span>原数据第 {String(metadata.dataRowIndex)} 行{metadata.dataIteration != null ? ` · 第 ${String(metadata.dataIteration)} 轮` : ''}</span>}
-      {phase && <span>{phase.startsWith('CLEANUP') ? '清理步骤' : '普通步骤'}{phase.endsWith('WAIT') || phase === 'WAIT' ? ' · 等待中' : ''}{metadata.stepKey != null ? ` · ${String(metadata.stepKey)}` : ''}</span>}
+      {phase && <span>{phase.startsWith('CLEANUP') ? '末尾兜底清理' : metadata.cleanup === true && metadata.cleanupAtEnd === false ? '原位清理' : '普通步骤'}{phase.endsWith('WAIT') || phase === 'WAIT' ? ' · 等待中' : ''}{metadata.stepKey != null ? ` · ${String(metadata.stepKey)}` : ''}</span>}
       {metadata.attempt != null && <span>第 {String(metadata.attempt)} 次尝试{metadata.maxAttempts != null ? ` / 最多 ${String(metadata.maxAttempts)} 次` : ''}{metadata.pollFinal === true ? ' · 最终结果' : metadata.pollFinal === false ? ' · 继续轮询' : ''}</span>}
     </div>
     {(metadata.actualHttpVersion != null || metadata.requestedHttpVersion != null) && <p>HTTP偏好 {String(metadata.requestedHttpVersion ?? '旧记录未记')} · 实际 {String(metadata.actualHttpVersion ?? '未收到响应')} · 最终地址 {String(metadata.finalUrl ?? '')}</p>}

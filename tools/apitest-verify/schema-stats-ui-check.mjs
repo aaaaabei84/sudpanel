@@ -76,6 +76,7 @@ const injection=`(()=>{
   if(m!=='GET'){f.unexpected.push({p,m});return reply({message:'Unconfigured mutation forbidden'},409)}
   if(p==='/api/meta')return reply({name:'Schema stats fixture',version:'fixture'});
   if(p==='/api/devices'||p==='/api/apitest/cases'||p==='/api/apitest/case-groups'||p==='/api/apitest/scenarios'||p==='/api/apitest/codes'||p==='/api/apitest/batches/active')return reply([]);
+  if(p==='/api/apitest/case-groups/ungrouped-environment'&&m==='GET')return reply({envId:null});
   if(p==='/api/apitest/envs')return reply([{id:1,name:'fixture environment',isDefault:true}]);
   if(p==='/api/apitest/sign')return reply({enabled:false,hasSecret:false});
   if(p==='/api/apitest/vars')return reply({base:[],header:[],body:[]});

@@ -22,7 +22,10 @@ public class PerfPreflightService {
     public record Result(boolean ready, String checkedAt, List<Check> checks) { }
     private final AdbClient adb;
     private final PerfRepository perf;
-    private final ApiRepository api;
+    private ApiRepository api;
+    private PerfApiCatalog interfaceCatalog;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void useInterfaceCatalog(PerfApiCatalog catalog){this.interfaceCatalog=catalog;this.api=catalog.repo();}
     private final CalibrationService calibration;
 
     public PerfPreflightService(AdbClient adb, PerfRepository perf, ApiRepository api, CalibrationService calibration) {
@@ -115,6 +118,7 @@ public class PerfPreflightService {
 
     private Map<String, ApiSpec> bindings(List<Check> checks) {
         List<ApiSpec> cases = api.listCases();
+        if(interfaceCatalog!=null)cases=cases.stream().filter(c->java.util.Objects.equals(c.groupId(),interfaceCatalog.selectedGroupId())).toList();
         Map<String, String> saved = perf.getSettings(PerfRepository.aiRoomSettingKeys());
         Map<String, ApiSpec> found = new LinkedHashMap<>();
         String[][] roles = {{"推人机", PerfRepository.SETTING_AI_CASE_BATCH, "批量加入"},
@@ -150,14 +154,9 @@ public class PerfPreflightService {
                 ApiSpec spec = binding.getValue();
                 long frozenCaseId=spec.id();
                 var frozen = plan == null ? null : plan.requests().values().stream().filter(item -> item.spec().id()==frozenCaseId).findFirst().orElseThrow();
-                long envId = frozen == null ? api.resolveEnvForSpec(spec, null) : frozen.environment().envId();
+                long envId = frozen == null ? api.resolveEnvForSpec(spec, interfaceCatalog==null?null:interfaceCatalog.selectedEnvironmentId()) : frozen.environment().envId();
                 ApiVariables.VarSet vars = frozen == null ? api.getVars(envId) : frozen.environment().vars();
-                Map<String, String> identity = new LinkedHashMap<>();
-                for (String field : List.of("mg_id", "app_id", "room_id")) {
-                    String gameKey = switch (field) { case "mg_id" -> "mgId"; case "app_id" -> "appId"; default -> "roomId"; };
-                    String value = string(game.get(gameKey));
-                    if (value != null) identity.put(field, value);
-                }
+                Map<String,String> identity=PerfGameParameters.values(game,plan);
                 for (String field : List.of("mg_id", "app_id", "room_id")) {
                     boolean effective = identity.containsKey(field) || vars.body().stream().anyMatch(variable -> field.equals(variable.name()) && string(variable.value()) != null);
                     if (!effective) checks.add(new Check(key + "-identity-" + field + "-" + binding.getKey(), "第 " + number + " 个游戏 " + field, "WARN", "游戏配置与该步骤环境中未找到此身份变量，请核对用例是否使用字面值或其他变量"));
@@ -166,6 +165,7 @@ public class PerfPreflightService {
                     spec = new ApiSpec(spec.id(), spec.name(), spec.method(), spec.url(), spec.headers(), string(game.get("bodyOverride")), spec.note(), spec.expectStatus(), spec.expectCode(), spec.timeoutMs(), spec.insecure(), spec.enabled(), spec.groupId(), spec.asserts(), spec.options());
                 ApiBodyAssert.validateRules(spec.asserts());
                 var environment = frozen == null ? new ApiRequestEngine.Environment(envId, api.getEnv(envId).name(), Instant.now().toString(), vars, api.getSignConfig(envId),api.getEnv(envId).strictVariables(),null) : frozen.environment();
+                environment=PerfGameParameters.apply(environment,identity,plan);
                 ApiRequestEngine.Built built = ApiRequestEngine.build(spec, environment, identity, Map.of());
                 ApiRequestEngine.assertionRules(spec.asserts(), environment, Map.of(), Map.of(), identity);
                 boolean strict=spec.options()!=null&&spec.options().strictVariables()!=null?spec.options().strictVariables():Boolean.TRUE.equals(environment.strictVariables());

@@ -1,3 +1,8 @@
+import { GameListCard } from '@/components/game-list-card'
+import { PerfInterfaceManager } from '@/components/perf/perf-interface-manager'
+import { perfInterfaces } from '@/lib/perf-interfaces'
+import { PerfTimeline } from '@/components/perf/perf-timeline'
+import { confirmAction } from '@/lib/confirm-action'
 import { PerfRunContext, PerfCoordinateProfile } from '@/components/perf/perf-run-context'
 import { PerfQuality, PerfSampleSources } from '@/components/perf/perf-quality'
 import { PerfHealthPolicy } from '@/components/perf/perf-health-policy'
@@ -11,7 +16,7 @@ import { PerfRoundSource } from '@/components/perf/perf-round-source'
 import { PerfSettlementCheck } from '@/components/perf/perf-settlement-check'
 import { cleanupLabel, perfContinuation, type PerfEvidenceLoop, type PerfStartResult } from '@/lib/perf-continuation'
 import type { RoundQueryContext } from '@/lib/apitest-workspace'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   Activity,
@@ -45,7 +50,6 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Progress } from '@/components/ui/progress'
-import { Skeleton } from '@/components/ui/skeleton'
 import {
   Dialog,
   DialogContent,
@@ -71,10 +75,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { apitestApi, perfApi, perfReportPdfUrl,
+import { perfApi, perfReportPdfUrl,
   perfReportUrl, perfExportUrl } from '@/lib/api'
 import { groupOptionLabel } from '@/lib/button-group-label'
 import { useDevices } from '@/lib/device-context'
+import { PageVisibilityContext } from '@/lib/page-visibility'
 import { cn } from '@/lib/utils'
 import type {
   AiRoomConfig,
@@ -90,6 +95,7 @@ import type {
   PerfVerdict,
   PerfGrowthCurves,
 } from '@/types'
+import { NativeSelect } from '@/components/ui/native-select'
 
 // 等待重连或环境恢复时，后端仍持有执行权，控制和历史操作须共用活动态定义。
 function isActiveRunStatus(status?: string): boolean {
@@ -169,10 +175,13 @@ const GROWTH_COLORS = ['#93c5fd', '#60a5fa', '#3b82f6', '#2563eb', '#1d4ed8', '#
 
 export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQueryRound?: (context: RoundQueryContext) => void; initialRunId?: number; initialGameId?: number }) {
   const { selected: device } = useDevices()
+  const active = useContext(PageVisibilityContext)
+  const activeRef = useRef(active); activeRef.current = active
 
   // ---------- 游戏列表 ----------
   const [games, setGames] = useState<PerfGame[]>([])
   const [gamesLoading, setGamesLoading] = useState(true)
+  const gamesLoadSeq = useRef(0)
   const [checked, setChecked] = useState<Set<number>>(new Set())
   const [scanning, setScanning] = useState(false)
   const [sortOpen, setSortOpen] = useState(false)
@@ -183,6 +192,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   // 坐标卡收起/展开（v1.9.3）：默认收起为一行摘要，点「展开标定」铺开清单
   const [calibExpanded, setCalibExpanded] = useState(false)
   const [buttonGroups, setButtonGroups] = useState<PerfButtonGroup[]>([])
+  const buttonGroupsLoadSeq = useRef(0)
   const [activeGroupId, setActiveGroupId] = useState<number | null>(null)
   const [calibratingKey, setCalibratingKey] = useState<string | null>(null)
   // 新建分组弹窗（v1.6 #26：输入名称从标题栏挪进弹窗）
@@ -198,6 +208,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   const [starting, setStarting] = useState(false), [startError, setStartError] = useState('')
   const [runId, setRunId] = useState<number | null>(null)
   const [progress, setProgress] = useState<PerfProgress | null>(null)
+  const progressRun = useRef<number | null>(null)
   const [progressError, setProgressError] = useState<string | null>(null)
   const timerRef = useRef<number | null>(null)
 
@@ -210,11 +221,14 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
    * 因为它们描述的是「这套环境怎么跑」，不是「这次会话看了什么」。
    */
   const [aiCfg, setAiCfg] = useState<AiRoomConfig>({})
+  const aiRoomLoadSeq = useRef(0)
   // 性能测试通用选项（v1.10.0 #84）：目前只有「采样前触发内存回收」一个开关
   const [perfOpts, setPerfOpts] = useState<PerfOptions>({})
   // 人机对局配置是否展开（v1.10.4 方案 A）：默认收起，只露一行「当前绑了哪几条用例」的摘要
   const [aiCfgOpen, setAiCfgOpen] = useState(false)
   const [apiCases, setApiCases] = useState<ApiCase[]>([])
+  const [interfaceBusy, setInterfaceBusy] = useState(false)
+  const [interfaceReady, setInterfaceReady] = useState(false)
   const [idEditGame, setIdEditGame] = useState<PerfGame | null>(null)
   const [idMgId, setIdMgId] = useState('')
   const [idAppId, setIdAppId] = useState('')
@@ -265,6 +279,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   const [qualityLoop, setQualityLoop] = useState<number | null>(null)
   const [evidenceLoop, setEvidenceLoop] = useState<number | null>(null)
   const [samples, setSamples] = useState<PerfSample[]>([])
+  const [samplesReload, setSamplesReload] = useState(0)
   const [runsLoading, setRunsLoading] = useState(false), [runsError, setRunsError] = useState(''), [activeError, setActiveError] = useState('')
   const [gameDataLoading, setGameDataLoading] = useState(false), [gameDataError, setGameDataError] = useState('')
   const [cleanupFilter, setCleanupFilter] = useState(''), [filteredLoops, setFilteredLoops] = useState<PerfEvidenceLoop[] | null>(null), [cleanupLoading, setCleanupLoading] = useState(false), [cleanupError, setCleanupError] = useState('')
@@ -283,41 +298,40 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   const [reviewNote, setReviewNote] = useState('')
 
   const loadGames = useCallback(async () => {
+    if (!activeRef.current) return
+    const seq = ++gamesLoadSeq.current
     try {
-      setGamesLoading(true)
-      setGames(await perfApi.games())
+      const values = await perfApi.games()
+      if (seq === gamesLoadSeq.current) setGames(values)
     } catch (e) {
-      toast.error(`游戏列表加载失败：${(e as Error).message}`)
+      if (seq === gamesLoadSeq.current) toast.error(`游戏列表加载失败：${(e as Error).message}`)
     } finally {
-      setGamesLoading(false)
+      if (seq === gamesLoadSeq.current) setGamesLoading(false)
     }
   }, [])
 
   // ---------- 人机对局：配置与推送身份（需求 #68） ----------
 
-  /** 拉配置与用例清单。失败都只提示、不阻塞页面 —— 不跑人机对局时这两样都不需要。 */
-  /**
-   * 把用例 id 换成用例名（v1.10.4 方案 A 的摘要行用）。
-   *
-   * 绑定为空 = 走「按名字自动找」，摘要里就如实说明，别让人以为已经绑死了。
-   * 用例清单还没拉回来时退化成 #id，也不至于空着。
-   */
-  const caseName = (id?: string, fallback?: string) =>
-    id ? (apiCases.find((c) => String(c.id) === id)?.name ?? `#${id}`) : `自动（按名找「${fallback ?? '默认名'}」）`
-
   const loadAiRoom = useCallback(async () => {
+    if (!activeRef.current) return
+    const seq = ++aiRoomLoadSeq.current
     try {
-      setAiCfg(await perfApi.aiRoomConfig())
+      const config = await perfApi.aiRoomConfig()
+      if (seq === aiRoomLoadSeq.current) setAiCfg(config)
     } catch {
       /* 静默：配置读不到时页面仍可用，只是那几项显示为空 */
     }
+    if (seq !== aiRoomLoadSeq.current) return
     try {
-      setApiCases(await apitestApi.cases())
+      const values = await perfInterfaces.state()
+      if (seq === aiRoomLoadSeq.current) setApiCases(values.cases)
     } catch {
       /* 同上：用例清单拉不到时绑定选择框为空，用户仍可手填 id */
     }
+    if (seq !== aiRoomLoadSeq.current) return
     try {
-      setPerfOpts(await perfApi.perfOptions())
+      const options = await perfApi.perfOptions()
+      if (seq === aiRoomLoadSeq.current) setPerfOpts(options)
     } catch {
       /* 静默：通用选项读不到时按默认（全部关闭）处理 */
     }
@@ -397,6 +411,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
     idGameSeconds, idMachineUid, idBodyOverride, loadGames])
 
   const loadRuns = useCallback(async () => {
+    if (!activeRef.current) return
     runsRequest.current?.abort(); const controller = new AbortController(); runsRequest.current = controller
     setRunsLoading(true)
     const results = await Promise.allSettled([perfContinuation.history({}, null, controller.signal), perfContinuation.active(controller.signal)])
@@ -419,6 +434,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
 
   const selectedRunKnown = runs.some(run => run.id === selRun)
   useEffect(() => {
+    if (!active) return
     const controller = new AbortController(); setSelectedRunError(null)
     if (selRun == null || selectedRunKnown) { setSelectedRunLoading(false); return () => controller.abort() }
     setSelectedRunLoading(true)
@@ -435,25 +451,31 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
       }
     }).finally(() => { if (!controller.signal.aborted) setSelectedRunLoading(false) })
     return () => controller.abort()
-  }, [selRun, selectedRunKnown, selectedRunRetry])
+  }, [active, selRun, selectedRunKnown, selectedRunRetry])
 
   useEffect(() => {
+    if (!active) return
     void loadGames()
     void loadRuns()
     // 人机对局的配置与用例清单也在这里拉：它们是页面数据的一部分，
     // 单独再挂一个 effect 只会多一次渲染与一条同类的 lint 告警
     void loadAiRoom()
     return () => {
+      ++gamesLoadSeq.current; ++aiRoomLoadSeq.current
       if (timerRef.current) window.clearInterval(timerRef.current)
       runsRequest.current?.abort()
     }
-  }, [loadGames, loadRuns, loadAiRoom])
+  }, [active, loadGames, loadRuns, loadAiRoom])
 
   // 运行进度轮询（3s）：失败继续重试，慢请求不重叠，卸载后忽略迟到结果。
   useEffect(() => {
+    if (runId == null) { progressRun.current = null; return }
+    if (!active) return
     setProgressError(null)
-    if (runId == null) return
-    setProgress(null)
+    if (progressRun.current !== runId) {
+      progressRun.current = runId
+      setProgress(null)
+    }
     let disposed = false
     let querying = false
     let failed = false
@@ -491,27 +513,32 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
       if (timerRef.current) window.clearInterval(timerRef.current)
       timerRef.current = null
     }
-  }, [runId, loadRuns])
+  }, [active, runId, loadRuns])
 
   // 分组相关操作：加载 / 新建 / 删除 / 组内逐按钮标定
   // 注：v1.5 #4 已删除旧的全屏一次性标定（perfApi.calibrate），统一走"分组内逐按钮标定"
 
   const loadButtonGroups = useCallback(async () => {
+    if (!activeRef.current) return
+    const seq = ++buttonGroupsLoadSeq.current
     try {
       const list = await perfApi.buttonGroups()
+      if (seq !== buttonGroupsLoadSeq.current) return
       setButtonGroups(list)
       // 自动选中第一个分组（通常是迁移生成的默认分组）；已选中且仍存在时保持不变
       setActiveGroupId((cur) =>
         cur != null && list.some((g) => g.id === cur) ? cur : (list[0]?.id ?? null),
       )
     } catch (e) {
-      toast.error(`加载按钮分组失败：${(e as Error).message}`)
+      if (seq === buttonGroupsLoadSeq.current) toast.error(`加载按钮分组失败：${(e as Error).message}`)
     }
   }, [])
 
   useEffect(() => {
+    if (!active) return
     void loadButtonGroups()
-  }, [loadButtonGroups])
+    return () => { ++buttonGroupsLoadSeq.current }
+  }, [active, loadButtonGroups])
 
   const activeGroup = useMemo(
     () => buttonGroups.find((g) => g.id === activeGroupId) ?? null,
@@ -552,7 +579,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   }
 
   const removeGroup = async (id: number, name: string) => {
-    if (!window.confirm(`确定删除分组「${name}」及其坐标？`)) return
+    if (!await confirmAction(`确定删除分组「${name}」及其坐标？`)) return
     try {
       await perfApi.deleteButtonGroup(id)
       toast.success(`已删除分组「${name}」`)
@@ -615,7 +642,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
 
   const removeChecked = async () => {
     if (checked.size === 0) return
-    if (!window.confirm(`删除选中的 ${checked.size} 个游戏及其全部圈/采样/判定数据？`)) return
+    if (!await confirmAction(`删除选中的 ${checked.size} 个游戏及其全部圈/采样/判定数据？`)) return
     try {
       await perfApi.deleteGames([...checked])
       toast.success(`已删除 ${checked.size} 个游戏`)
@@ -665,7 +692,8 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   }
 
   const start = async () => {
-    if (starting) return
+    if (starting || interfaceBusy) return
+    if (mode !== 'EARLY_SETTLE' && !interfaceReady) { toast.error('请选择环境和用例分组，并在管理窗口中补齐该组请求绑定'); return }
     if (!device) {
       toast.error('请先选择在线设备')
       return
@@ -730,8 +758,9 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   }
 
   useEffect(() => {
+    if (!active) return
     setSelRun(initialRunId ?? null); setSelGame(initialGameId ?? null)
-  }, [initialRunId, initialGameId])
+  }, [active, initialRunId, initialGameId])
   const chooseHistory = (rid: number | null, gid: number | null) => {
     setSelRun(rid); setSelGame(gid)
     replacePanelSelection('perf', { runId: rid ?? undefined, gameId: gid ?? undefined })
@@ -752,12 +781,13 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   // 请求竞态防护（2026-09-28，v1.2 #7）：
   // 快速切换圈/游戏时，先发出的请求可能后返回并覆盖新选中的数据。
   // 用递增序号标记每次请求，回调里比对「是否仍是最新一次请求」，不是则丢弃结果。
+  const [loopEvidenceOpen,setLoopEvidenceOpen]=useState(false)
   const gameDataSeq = useRef(0)
   const samplesSeq = useRef(0)
   const selectedGameRef = useRef<{ run: number; game: number } | null>(null)
 
   const loadGameData = useCallback(async (rid: number, gid: number) => {
-    if (selectedGameRef.current?.run !== rid || selectedGameRef.current.game !== gid) return
+    if (!activeRef.current || selectedGameRef.current?.run !== rid || selectedGameRef.current.game !== gid) return
     const seq = ++gameDataSeq.current
     setGameDataLoading(true); setGameDataError('')
     try {
@@ -771,12 +801,12 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
 
   useEffect(() => {
     selectedGameRef.current = selRun != null && selGame != null && validHistoryGame ? { run: selRun, game: selGame } : null
+    setLoopEvidenceOpen(false)
     setLoops([])
     setChecks([])
     setCleanupFilter(''); setFilteredLoops(null); setCleanupError(''); setGameDataError('')
     setSelLoop(null)
     setSamples([])
-    if (selRun != null && selGame != null && validHistoryGame) void loadGameData(selRun, selGame)
     return () => {
       selectedGameRef.current = null
       ++gameDataSeq.current
@@ -785,17 +815,25 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   }, [selRun, selGame, loadGameData, validHistoryGame])
 
   useEffect(() => {
+    if (!active || !loopEvidenceOpen) return
+    if (selRun != null && selGame != null && validHistoryGame) void loadGameData(selRun, selGame)
+    return () => { ++gameDataSeq.current }
+  }, [active, loopEvidenceOpen, selRun, selGame, validHistoryGame, loadGameData])
+
+  useEffect(() => {
+    if (!active) return
     const controller = new AbortController()
     setCleanupError('')
     if (!cleanupFilter || selRun == null || selGame == null || !validHistoryGame) { setFilteredLoops(null); setCleanupLoading(false); return () => controller.abort() }
     setCleanupLoading(true)
     void perfContinuation.loops(selRun, selGame, cleanupFilter, controller.signal).then(value => { if (!controller.signal.aborted) setFilteredLoops(value) }).catch(cause => { if (!controller.signal.aborted) setCleanupError(cause instanceof Error ? cause.message : '清理筛选失败') }).finally(() => { if (!controller.signal.aborted) setCleanupLoading(false) })
     return () => controller.abort()
-  }, [selRun, selGame, cleanupFilter, validHistoryGame])
+  }, [active, selRun, selGame, cleanupFilter, validHistoryGame])
   const visibleLoops = cleanupFilter && filteredLoops != null ? filteredLoops : loops
 
   // 选中 run/游戏变化时加载内存增长曲线（浅→深 = 局序的叠加对比数据）
   useEffect(() => {
+    if (!active || !loopEvidenceOpen) return
     setGrowth(null)
     if (selRun == null || selGame == null || !validHistoryGame) {
       return
@@ -812,22 +850,26 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
     return () => {
       alive = false
     }
-  }, [selRun, selGame, validHistoryGame])
+  }, [active, loopEvidenceOpen, selRun, selGame, validHistoryGame])
 
-  const loadSamples = async (loopId: number) => {
+  const loadSamples = (loopId: number) => {
     setSelLoop(loopId)
     setSamples([])
+    setSamplesReload(value => value + 1)
+  }
+  useEffect(() => {
+    if (!active || selLoop == null) return
     // 圈切换同样防竞态（v1.2 #7）：只接受最后一次点击对应的响应
     const seq = ++samplesSeq.current
-    try {
-      const s = await perfApi.samples(loopId)
+    void perfApi.samples(selLoop).then(s => {
       if (seq !== samplesSeq.current) return
       setSamples(s)
-    } catch (e) {
+    }).catch(e => {
       if (seq !== samplesSeq.current) return
       toast.error(`采样加载失败：${(e as Error).message}`)
-    }
-  }
+    })
+    return () => { ++samplesSeq.current }
+  }, [active, selLoop, samplesReload])
 
   const submitReview = async () => {
     if (!review) return
@@ -950,13 +992,20 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   return (
     <div className="space-y-4">
       {/* ---------- 游戏列表 ---------- */}
-      <Card>
-        <CardHeader className="flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-base">游戏列表</CardTitle>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">
-              已选 {checked.size} / {games.length}
-            </span>
+      <GameListCard games={games} selected={checked} toggle={toggleGame} configure={openIdEdit} loading={gamesLoading}
+        configurationTestId={game=>`perf-game-ids-${game.id}`}
+        configured={g=>!!(g.mgId||g.appId||g.roomId||g.humanCount!=null||g.aiCount!=null||g.aiLevel!=null||g.gameSeconds!=null||g.machineUid||g.bodyOverride)}
+        configurationTitle={g=>(
+g.mgId || g.appId || g.roomId || g.humanCount != null
+                        || g.aiCount != null || g.aiLevel != null || g.gameSeconds != null
+                        || g.machineUid || g.bodyOverride
+                        ? `推送配置：mg=${g.mgId || '（全局）'} app=${g.appId || '（全局）'} 房=${g.roomId || '（全局）'}`
+                          + ` 真人=${g.humanCount ?? '（默认1）'} 人机=${g.aiCount ?? '（退全局）'}`
+                          + ` 等级=${g.aiLevel ?? '（用例值）'} 时长=${g.gameSeconds ? g.gameSeconds + 's' : '（启动值）'}`
+                          + `${g.bodyOverride ? ' 模板=已配' : ''}`
+                        : '设置推送配置（身份/房间号/真人数/人机数/等级/时长/模板）'
+        )}
+        toolbar={<>
             <Button
               size="sm"
               variant="outline"
@@ -985,75 +1034,14 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
               <Radar className="mr-1 h-3.5 w-3.5" />
               {scanning ? '扫描中…' : '扫描游戏'}
             </Button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {gamesLoading ? (
-            <div className="grid max-h-72 grid-cols-1 gap-2 overflow-auto sm:grid-cols-2 lg:grid-cols-3">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <Skeleton key={i} className="h-8 rounded-md" />
-              ))}
-            </div>
-          ) : games.length === 0 ? (
-            <div className="py-6 text-center text-sm text-muted-foreground">
-              暂无游戏，先连接设备点「扫描游戏」
-            </div>
-          ) : (
-            <div className="grid max-h-72 grid-cols-1 gap-1 overflow-auto sm:grid-cols-2 lg:grid-cols-3">
-              {games.map((g, idx) => (
-                <div
-                  key={g.id}
-                  className="group flex items-center gap-1 rounded-md px-2 py-1.5 hover:bg-muted/50"
-                >
-                  <Checkbox
-                    className="shrink-0"
-                    checked={checked.has(g.id)}
-                    onCheckedChange={() => toggleGame(g.id)}
-                  />
-                  <span
-                    className="min-w-0 flex-1 cursor-pointer truncate text-sm"
-                    onClick={() => toggleGame(g.id)}
-                    title={g.name}
-                  >
-                    {g.shortName || g.name}
-                  </span>
-                  <span className="font-mono text-xs text-muted-foreground">#{g.id}</span>
-                  {/*
-                    推送配置入口（需求 #68；#69/#70 扩成八项）。已配过的用主色高亮 ——
-                    一眼能看出哪些游戏还缺配置，而不必逐个点开检查；没配的保持淡色，不抢眼。
-                  */}
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className={cn(
-                      'h-6 w-6 shrink-0',
-                      g.mgId || g.appId || g.roomId || g.humanCount != null
-                        || g.aiCount != null || g.aiLevel != null || g.gameSeconds != null
-                        || g.machineUid || g.bodyOverride
-                        ? 'text-primary opacity-100'
-                        : 'opacity-0 group-hover:opacity-100',
-                    )}
-                    onClick={() => openIdEdit(g)}
-                    title={
-                      g.mgId || g.appId || g.roomId || g.humanCount != null
-                        || g.aiCount != null || g.aiLevel != null || g.gameSeconds != null
-                        || g.machineUid || g.bodyOverride
-                        ? `推送配置：mg=${g.mgId || '（全局）'} app=${g.appId || '（全局）'} 房=${g.roomId || '（全局）'}`
-                          + ` 真人=${g.humanCount ?? '（默认1）'} 人机=${g.aiCount ?? '（退全局）'}`
-                          + ` 等级=${g.aiLevel ?? '（用例值）'} 时长=${g.gameSeconds ? g.gameSeconds + 's' : '（启动值）'}`
-                          + `${g.bodyOverride ? ' 模板=已配' : ''}`
-                        : '设置推送配置（身份/房间号/真人数/人机数/等级/时长/模板）'
-                    }
-                    data-testid={`perf-game-ids-${g.id}`}
-                  >
-                    <Tag className="h-3.5 w-3.5" />
-                  </Button>
+        </>}
+        rowActions={(g,index)=>(
                   <span className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100">
                     <Button
                       size="icon"
                       variant="ghost"
                       className="h-6 w-6"
-                      disabled={idx === 0}
+                      disabled={index === 0}
                       onClick={() => void moveGame(g, 'up')}
                       title="上移"
                     >
@@ -1063,19 +1051,14 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
                       size="icon"
                       variant="ghost"
                       className="h-6 w-6"
-                      disabled={idx === games.length - 1}
+                      disabled={index === games.length - 1}
                       onClick={() => void moveGame(g, 'down')}
                       title="下移"
                     >
                       <ChevronDown className="h-3.5 w-3.5" />
                     </Button>
                   </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+        )}/>
 
       {/* ---------- 按钮坐标（v1.2 #4；v1.9.3 收成紧凑卡片）----------
           默认只占一行：分组选择 + 就绪摘要 + 展开按钮；完整标定清单点「展开」才铺开。
@@ -1256,6 +1239,8 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
                 return (
                   <div
                     key={g.id}
+                    data-liquid-option="game-order-row"
+                    data-selected={isPicked}
                     className={`flex items-center gap-2 rounded-md border px-2 py-1.5 ${
                       isPicked ? 'border-primary/30 bg-primary/5' : 'opacity-70'
                     }`}
@@ -1294,11 +1279,11 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
         三列网格里塞不下两个长数字输入框，而 75 个游戏都铺出来也没法看。
       */}
       <Dialog open={idEditGame != null} onOpenChange={(o) => !o && setIdEditGame(null)}>
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
+        <DialogContent data-testid="perf-game-config-dialog" className="flex max-h-[90dvh] flex-col overflow-hidden sm:max-w-lg">
+          <DialogHeader className="shrink-0">
             <DialogTitle>推送配置 · {idEditGame?.shortName || idEditGame?.name}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-3">
+          <div data-testid="perf-game-config-scroll" className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
             <div className="text-xs text-muted-foreground">
               人机对局模式推指令时，身份三项替换用例里的
               <span className="font-mono text-foreground"> {'{{mg_id}}'} </span>/
@@ -1313,7 +1298,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
                   id="game-mg-id"
                   className="font-mono text-xs"
                   value={idMgId}
-                  placeholder="留空 = 用全局 mg_id"
+                  placeholder="留空 = 使用所选环境的 mg_id"
                   onChange={(e) => setIdMgId(e.target.value)}
                   data-testid="perf-game-mg-id"
                 />
@@ -1324,7 +1309,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
                   id="game-app-id"
                   className="font-mono text-xs"
                   value={idAppId}
-                  placeholder="留空 = 用全局 app_id"
+                  placeholder="留空 = 使用所选环境的 app_id"
                   onChange={(e) => setIdAppId(e.target.value)}
                   data-testid="perf-game-app-id"
                 />
@@ -1336,7 +1321,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
                 id="game-room-id"
                 className="font-mono text-xs"
                 value={idRoomId}
-                placeholder="留空 = 用全局 room_id；填真机房号，人机才会进对的那间"
+                placeholder="留空 = 使用所选环境的 room_id；填写后优先使用此房间"
                 onChange={(e) => setIdRoomId(e.target.value)}
                 data-testid="perf-game-room-id"
               />
@@ -1427,7 +1412,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
               </div>
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter data-testid="perf-game-config-footer" className="shrink-0" style={{ margin: 0, padding: '12px 0 0', borderTop: 0 }}>
             <Button variant="outline" onClick={() => setIdEditGame(null)}>
               取消
             </Button>
@@ -1477,6 +1462,8 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <PerfInterfaceManager active={active} locked={running || starting} onCases={setApiCases} onSelectionSaved={()=>void loadAiRoom()} onBusy={setInterfaceBusy} onReady={setInterfaceReady}/>
 
       {/* ---------- 运行控制 ---------- */}
       <Card>
@@ -1551,11 +1538,11 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
             </label>
             <PerfHealthPolicy />
             <PerfCoordinateProfile device={device ?? ''} groupId={activeGroupId ?? null} mode={mode} disabled={running || starting} />
-            <PerfPreflight deviceSerial={device ?? ''} mode={mode} gameIds={Array.from(checked)} buttonGroupId={activeGroupId ?? undefined} disabled={running || starting} />
+            <PerfPreflight deviceSerial={device ?? ''} mode={mode} gameIds={Array.from(checked)} buttonGroupId={activeGroupId ?? undefined} disabled={running || starting || interfaceBusy} />
             {/* 仅异常时序检查分组标定，按钮和 start 共用同一启动条件。 */}
             <Button
               onClick={() => void start()}
-              disabled={running || starting || calibrationBlocked}
+              disabled={running || starting || interfaceBusy || (mode !== 'EARLY_SETTLE' && !interfaceReady) || calibrationBlocked}
               title={
                 calibrationBlocked
                   ? `还有未标定按钮：${groupMissing.join('、')}`
@@ -1597,116 +1584,8 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
                   {aiCfgOpen ? '收起' : '修改'}
                 </Button>
               </div>
-              {/* 收起态只露一行摘要（v1.10.4 方案 A）：这四条绑定配好之后长期不变，
-                  为一次性决策付长期版面成本不值得；但摘要里要直接写出**当前绑的是哪条用例**，
-                  不能只写「已绑定」—— 那样等于把「选了也不知道命中什么」的问题留在原地。 */}
-              <div className="text-xs text-muted-foreground" data-testid="perf-ai-cfg-summary">
-                指令绑定：推人机 {caseName(aiCfg.caseBatch, aiCfg.defaults?.batch)} ｜ 开局{' '}
-                {caseName(aiCfg.caseStart, aiCfg.defaults?.start)} ｜ 结束{' '}
-                {caseName(aiCfg.caseEnd, aiCfg.defaults?.end)} ｜ 清空{' '}
-                {caseName(aiCfg.caseClear, aiCfg.defaults?.clear)}
-              </div>
               {aiCfgOpen && (
                 <>
-              <div className="text-xs text-muted-foreground">
-                这一模式由接口推送驱动：真机自己点进游戏、加入房间并准备，随后平台按顺序
-                <span className="text-foreground">推人机 → 开局 →（对局时长到了）→ 结束游戏 → 清空房间</span>。
-                四个环节各选一条接口测试用例；不选则按名字自动找。
-              </div>
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="space-y-1">
-                  <Label className="text-xs">① 推人机</Label>
-                  <Select
-                    value={aiCfg.caseBatch ?? '__auto__'}
-                    onValueChange={(v) =>
-                      void saveAiCfg({ ...aiCfg, caseBatch: v === '__auto__' ? '' : v })
-                    }
-                  >
-                    <SelectTrigger className="h-8" data-testid="perf-ai-case-batch">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__auto__">
-                        自动（找「{aiCfg.defaults?.batch ?? '批量加入'}」）
-                      </SelectItem>
-                      {apiCases.map((c) => (
-                        <SelectItem key={c.id} value={String(c.id)}>
-                          {c.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs">② 开局</Label>
-                  <Select
-                    value={aiCfg.caseStart ?? '__auto__'}
-                    onValueChange={(v) =>
-                      void saveAiCfg({ ...aiCfg, caseStart: v === '__auto__' ? '' : v })
-                    }
-                  >
-                    <SelectTrigger className="h-8" data-testid="perf-ai-case-start">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__auto__">
-                        自动（找「{aiCfg.defaults?.start ?? '游戏开始'}」）
-                      </SelectItem>
-                      {apiCases.map((c) => (
-                        <SelectItem key={c.id} value={String(c.id)}>
-                          {c.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs">③ 结束游戏</Label>
-                  <Select
-                    value={aiCfg.caseEnd ?? '__auto__'}
-                    onValueChange={(v) =>
-                      void saveAiCfg({ ...aiCfg, caseEnd: v === '__auto__' ? '' : v })
-                    }
-                  >
-                    <SelectTrigger className="h-8" data-testid="perf-ai-case-end">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__auto__">
-                        自动（找「{aiCfg.defaults?.end ?? '游戏结束'}」）
-                      </SelectItem>
-                      {apiCases.map((c) => (
-                        <SelectItem key={c.id} value={String(c.id)}>
-                          {c.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs">④ 清空房间</Label>
-                  <Select
-                    value={aiCfg.caseClear ?? '__auto__'}
-                    onValueChange={(v) =>
-                      void saveAiCfg({ ...aiCfg, caseClear: v === '__auto__' ? '' : v })
-                    }
-                  >
-                    <SelectTrigger className="h-8" data-testid="perf-ai-case-clear">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__auto__">
-                        自动（找「{aiCfg.defaults?.clear ?? '房间清理'}」）
-                      </SelectItem>
-                      {apiCases.map((c) => (
-                        <SelectItem key={c.id} value={String(c.id)}>
-                          {c.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
               <div className="flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
                   <Label className="text-xs">人机数量</Label>
@@ -1720,7 +1599,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
                   />
                 </div>
                 <div className="pb-1 text-xs text-muted-foreground">
-                  留空 = 用①那条用例里写的名单；填了则按这个数量重排（is_ai 一律置 1）
+                  留空时使用批量加入用例的名单；填写后按此数量生成玩家列表
                 </div>
               </div>
               <div className="flex flex-wrap items-end gap-3">
@@ -1740,7 +1619,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
               </div>
               <div className="text-xs text-muted-foreground">
                 每个游戏的 <span className="font-mono text-foreground">mg_id</span> /
-                <span className="font-mono text-foreground"> app_id</span> 在下方游戏列表里逐条设置
+                <span className="font-mono text-foreground"> app_id</span> 在游戏列表里逐条设置
                 （点那一行的 <Tag className="inline h-3 w-3" /> 图标）。
               </div>
                 </>
@@ -1833,8 +1712,8 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
                 size="sm"
                 variant="outline"
                 className="text-destructive hover:text-destructive"
-                onClick={() => {
-                  if (!window.confirm(`删除运行「${runName(currentRun)}」及其全部数据？`)) return
+                onClick={async () => {
+                  if (!await confirmAction(`删除运行「${runName(currentRun)}」及其全部数据？`)) return
                   void perfApi
                     .deleteRun(selRun)
                     .then(() => {
@@ -1894,6 +1773,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
                     key={g.id}
                     size="sm"
                     variant={selGame === g.id ? 'default' : 'outline'}
+                    aria-pressed={selGame === g.id}
                     onClick={() => chooseHistory(selRun, g.id)}
                   >
                     {g.shortName || g.name}
@@ -1906,7 +1786,11 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
 
               {selRun != null && <div className="flex flex-wrap items-center gap-3 rounded-md border bg-muted/20 p-2 text-xs"><a href={perfContinuation.samplesUrl(selRun, selGame)} className="text-primary underline underline-offset-4" data-testid="perf-samples-download">{selGame == null ? '全运行原始样本 CSV' : '所选游戏原始样本 CSV'}</a><a href={perfContinuation.zipUrl(selRun, selGame)} className="text-primary underline underline-offset-4" data-testid="perf-zip-download">汇总、样本与元信息 ZIP</a><span className="text-muted-foreground">样本缺值留空；分享包不含实际报文、鉴权、坐标或设备标识。</span></div>}
               {selGame != null && !validHistoryGame && <p role="alert" className="text-xs text-destructive">游戏 #{selGame} 不在本次运行保存的队列中，请选择本次运行的游戏。</p>}
-              {selGame != null && validHistoryGame && (
+              {selRun != null && selGame != null && validHistoryGame && <>
+                <PerfTimeline key={selRun+':'+selGame} run={selRun} game={selGame} active={active}/>
+                <Button size="sm" variant="outline" aria-expanded={loopEvidenceOpen} onClick={()=>setLoopEvidenceOpen(v=>!v)}>{loopEvidenceOpen?'收起':'展开'}单圈证据与人工复核</Button>
+              </>}
+              {loopEvidenceOpen && selGame != null && validHistoryGame && (
                 <>
                   {gameDataLoading && <p role="status" className="text-xs text-muted-foreground">读取圈数据，保留当前已加载结果…</p>}
                   {gameDataError && <p role="alert" className="text-xs text-destructive" data-testid="perf-game-data-error">圈数据读取失败：{gameDataError}<Button size="sm" variant="ghost" onClick={() => selRun != null && void loadGameData(selRun, selGame)}>重试</Button></p>}
@@ -2219,7 +2103,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
 
                   {/* 每圈表 */}
                   <div>
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs"><span className="font-semibold">每圈数据（点击行看单圈曲线）</span><label className="flex items-center gap-2">清理结果<select value={cleanupFilter} onChange={event => { setCleanupFilter(event.target.value); setSelLoop(null); setSamples([]) }} className="h-8 rounded-lg border border-border/80 bg-background/70 backdrop-blur-md px-2.5 text-xs text-foreground shadow-xs transition-all hover:border-primary/50 hover:bg-background/90 focus:border-primary/60 focus:bg-background/95 focus:ring-1 focus:ring-primary/30 outline-none" aria-label="圈清理筛选"><option value="">全部圈</option><option value="SUCCESS">结束与清房通过</option><option value="FAILED">清房未全部成功</option><option value="NOT_RECORDED">清房未记录</option></select></label></div>
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs"><span className="font-semibold">每圈数据（点击行看单圈曲线）</span><label className="flex items-center gap-2">清理结果<NativeSelect value={cleanupFilter} onChange={event => { setCleanupFilter(event.target.value); setSelLoop(null); setSamples([]) }} className="h-8 rounded-lg border border-border/80 bg-background/70 backdrop-blur-md px-2.5 text-xs text-foreground shadow-xs transition-all hover:border-primary/50 hover:bg-background/90 focus:border-primary/60 focus:bg-background/95 focus:ring-1 focus:ring-primary/30 outline-none" aria-label="圈清理筛选"><option value="">全部圈</option><option value="SUCCESS">结束与清房通过</option><option value="FAILED">清房未全部成功</option><option value="NOT_RECORDED">清房未记录</option></NativeSelect></label></div>
                     {cleanupFilter && <p className="mb-2 text-xs text-muted-foreground">清理筛选只影响下方每圈表格；图表与聚合判定保留完整运行口径。</p>}
                     {cleanupLoading && <p role="status" className="mb-1 text-xs">查询清理结果，保留上次圈列表…</p>}
                     {cleanupError && <p role="alert" className="mb-1 text-xs text-destructive">{cleanupError}；保留上次成功的圈列表。<Button size="sm" variant="ghost" onClick={() => setCleanupFilter('')}>清除筛选</Button></p>}

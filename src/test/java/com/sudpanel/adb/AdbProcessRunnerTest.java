@@ -33,7 +33,7 @@ class AdbProcessRunnerTest {
     @Test void drainsBothPipesCompletelyWithoutDeadlock() throws Exception {
         Path fake = script("i=0; while [ $i -lt 8000 ]; do printf 'stderr-%05d-abcdefghijklmnop\\n' \"$i\" >&2; i=$((i+1)); done\n"
                 + "i=0; while [ $i -lt 8000 ]; do printf 'stdout-%05d-abcdefghijklmnop\\n' \"$i\"; i=$((i+1)); done");
-        var result = AdbProcessRunner.run(List.of(fake.toString()), 8_000);
+        var result = AdbProcessRunner.run(List.of("/bin/sh", fake.toString()), 8_000);
         assertThat(result.exitCode()).isZero();
         assertThat(text(result.out()).lines().count()).isEqualTo(8000);
         assertThat(text(result.err()).lines().count()).isEqualTo(8000);
@@ -45,7 +45,7 @@ class AdbProcessRunnerTest {
         Path childPid = dir.resolve("child.pid");
         Path fake = script("sleep 30 &\nprintf '%s' $! > '" + childPid + "'\nprintf partial; sleep 0.2\nwait");
         long start = System.nanoTime();
-        var result = AdbProcessRunner.run(List.of(fake.toString()), 1500);
+        var result = AdbProcessRunner.run(List.of("/bin/sh", fake.toString()), 1500);
         assertThat(Duration.ofNanos(System.nanoTime() - start).toMillis()).isLessThan(3000);
         assertThat(result.exitCode()).isEqualTo(-1);
         assertThat(text(result.out())).isEqualTo("partial");
@@ -61,7 +61,7 @@ class AdbProcessRunnerTest {
         AtomicReference<AdbProcessRunner.Result> result = new AtomicReference<>();
         AtomicBoolean interrupted = new AtomicBoolean();
         Thread worker = Thread.ofPlatform().start(() -> {
-            result.set(AdbProcessRunner.run(List.of(fake.toString()), 30_000));
+            result.set(AdbProcessRunner.run(List.of("/bin/sh", fake.toString()), 30_000));
             interrupted.set(Thread.currentThread().isInterrupted());
         });
         for (int i = 0; i < 100 && !Files.exists(pid); i++) Thread.sleep(10);
@@ -92,7 +92,8 @@ class AdbProcessRunnerTest {
 
     @Test void binaryOutputAndStderrAreSeparated() throws Exception {
         Path fake = script("printf '\\211PNG\\r\\n\\032\\n'\nprintf warning >&2");
-        var result = AdbProcessRunner.run(List.of(fake.toString()), 1000);
+        // 明确解释器，避免本机首次直接执行新临时文件的延迟消耗管道读取测试预算。
+        var result = AdbProcessRunner.run(List.of("/bin/sh", fake.toString()), 1000);
         assertThat(result.out()).containsExactly((byte) 0x89, (byte) 'P', (byte) 'N', (byte) 'G',
                 (byte) 13, (byte) 10, (byte) 26, (byte) 10);
         assertThat(text(result.err())).isEqualTo("warning");
@@ -103,7 +104,7 @@ class AdbProcessRunnerTest {
         Path fake = script("sleep 30 &\nprintf '%s' $! > '" + pid + "'\nprintf parent-done\nexit 0");
         try {
             long start = System.nanoTime();
-            var result = AdbProcessRunner.run(List.of(fake.toString()), 1500);
+            var result = AdbProcessRunner.run(List.of("/bin/sh", fake.toString()), 1500);
             assertThat(Duration.ofNanos(System.nanoTime() - start).toMillis()).isLessThan(2500);
             assertThat(result.exitCode()).isZero();
             assertThat(text(result.out())).isEqualTo("parent-done");

@@ -154,6 +154,16 @@ public class AdbClient {
         return "";
     }
 
+    /** 控制手机前使用独立的新文件。失败或输出不完整不得当作有效的空界面。 */
+    public String freshUiDump(String serial,java.util.UUID attempt){
+        String file="/data/local/tmp/sudpanel-ui-"+attempt+".xml";
+        var read=shell(serial,"trap 'rm -f "+file+"' EXIT; rm -f "+file+" && uiautomator dump "+file+
+                " >/dev/null && test -s "+file+" && cat "+file,15);
+        if(!read.ok()||read.out()==null||read.out().isBlank()||read.out().length()>4_000_000)
+            throw new IllegalStateException("当前控件树不可完整读取");
+        return read.out();
+    }
+
     /** 从 adb 输出里截取合法 XML 段（/dev/tty 模式会带尾部状态行）。 */
     private static String extractXml(String out) {
         // 输出为空：没有可解析内容，返回 null
@@ -183,7 +193,7 @@ public class AdbClient {
     // 坐标是屏幕物理像素，与 uiautomator dump 的 bounds 坐标系一致（即 UiLocator 算出的中心点）
     public void tap(String serial, int x, int y) {
         // input tap 需要两个整数字符串参数；String.valueOf 把 int 转成字符串
-        run(List.of("-s", serial, "shell", "input", "tap", String.valueOf(x), String.valueOf(y)), 10);
+        requireSuccess(run(List.of("-s", serial, "shell", "input", "tap", String.valueOf(x), String.valueOf(y)), 10), "点击失败");
     }
 
     /** 清空 logcat 缓冲。 */
@@ -192,13 +202,18 @@ public class AdbClient {
     public void logcatClear(String serial) {
         // 注意：这里 -s serial 是 adb 的"指定设备"参数（adb -s <serial> logcat -c），
         // 与 logcat 自身的 -s（按 tag 过滤）不是同一个东西，不要混淆
-        run(List.of("-s", serial, "logcat", "-c"), 10);
+        requireSuccess(run(List.of("-s", serial, "logcat", "-c"), 10), "清空设备日志失败");
     }
 
     /** dump 当前 logcat 缓冲内容。 */
     // logcat -d：dump 当前缓冲区后立即退出（区别于持续跟随的 logcat），返回全部缓冲日志文本
     public String logcatDump(String serial) {
-        return logcatSnapshot(serial).out();
+        return requireSuccess(logcatSnapshot(serial), "读取设备日志失败").out();
+    }
+
+    private static ExecResult requireSuccess(ExecResult result, String action) {
+        if (result == null || !result.ok()) throw new IllegalStateException(action + "，未采用失败命令的输出");
+        return result;
     }
 
     /** 带成功状态的只读快照：性能圈不能把失败后的部分输出当成完整日志边界。 */
@@ -242,9 +257,110 @@ public class AdbClient {
      * @param limitLines 取尾部多少行；小于等于 0 时退化为 {@link #logcatDump}
      */
     public String logcatTail(String serial, int limitLines) {
-        String dump = logcatDump(serial);
-        return limitLines <= 0 ? dump : lastLines(dump, limitLines);
+        return logcatTail(serial, limitLines, null);
     }
+
+    /**
+     * 从「上一轮的锚点行」起取增量（2026-10-19，实时刷新修复）。
+     *
+     * <h2>为什么必须从锚点取增量，而不是每轮全量 dump</h2>
+     * 旧实现每轮都 {@code logcat -d} 全量导出。真机实测（Android 15，缓冲 6.8 万行）：
+     * <pre>
+     *   全量 dump                 3.5 s
+     *   logcat -d -T '&lt;时间戳&gt;'   0.37 s（只回增量）
+     * </pre>
+     * 全量的代价随缓冲增长而线性上涨，于是刷新周期被拉到几秒；而这几秒里新增的日志常常
+     * 超过 {@code logcat-tail-lines} 窗口，上一轮锚点被挤出窗口 → 判 reset → 界面整段替换，
+     * 使用者看到的就是「几千行掉回两千行」。两个现象是同一个根因。
+     *
+     * <h2>为什么时间戳取自锚点行</h2>
+     * 锚点行是设备自己写的时间（threadtime 格式头 18 字符），用它当 {@code -T} 的起点
+     * 不受主机与设备时钟偏差影响。主机时钟偏几分钟就会取错整段窗口 —— 那种错误表现为
+     * 「日志忽然没了」，比慢更难查。解析不出时间戳（锚点是续行或首轮没有锚点）时回退全量。
+     *
+     * <h2>兼容性</h2>
+     * {@code -T} 不被支持的设备（老版本或定制 ROM）会返回非 0，这里判 {@code ok()} 后回退全量，
+     * 行为与旧版完全一致 —— 不因为提速而在个别设备上变成取不到日志。
+     *
+     * @param serial     设备序列号
+     * @param limitLines 安全上限：最多回多少行（{@code -T} 正常时远达不到）；小于等于 0 不限
+     * @param anchor     上一轮最后一行；为 null 时走全量（首轮）
+     */
+    public String logcatTail(String serial, int limitLines, String anchor) {
+        String since = lastLogTimestamp(anchor);
+        String dump = null;
+        if (since != null) {
+            ExecResult r = run(List.of("-s", serial, "logcat", "-d", "-T", since), 20);
+            /*
+             * -T 的边界语义各 ROM 不一致：有的**包含**起点时间戳那一行，有的不包含。
+             * 不含的时候锚点就不在结果里，LogcatTail.diff 会判 reset，前端按「设备被清空」
+             * 走整段替换 —— 使用者看到的就是「记录莫名其妙被清空」。
+             *
+             * 所以这里做一次**包含性校验**：结果里找不到锚点行就弃用这份增量、回退全量。
+             * 回退那一轮慢（全量 dump），但锚点仍是最后一行，下一轮又能走增量 ——
+             * 宁可慢一轮，也不能让界面把历史丢掉。
+             */
+            if (r.ok() && anchor != null && r.out().contains(anchor)) {
+                dump = r.out();
+            }
+        }
+        boolean incremental = dump != null;
+        if (dump == null) {
+            dump = logcatDump(serial);
+        }
+        /*
+         * 首轮与回退走全量 dump，**只截一屏左右的尾部**（2026-10-22 修「点开始卡几秒后突然蹦两万行」）。
+         *
+         * 上一版把 limitLines（当时 20000）也用在首轮上：一次取文就回两万行，界面要在一次渲染里
+         * 处理两万行节点 —— 表现就是点「开始」后卡几秒、然后屏幕忽然被两万行填满。首轮本来就慢
+         * （全量 dump 约 3.5 秒，是设备端读环形缓冲的代价），没必要再叠一层渲染开销。
+         *
+         * 增量路径（-T）只含新增行，用更大的上限兜住突发；但它**不能**用 limitLines，
+         * 否则一次突发超过 2000 行就会被截断、锚点又落在窗口外，又回到「记录被清空」的老问题。
+         */
+        int cap = capFor(incremental, limitLines);
+        return cap <= 0 ? dump : lastLines(dump, cap);
+    }
+
+    /**
+     * 取一行日志开头的设备时间戳（{@code MM-DD HH:MM:SS.mmm}）。取不到返回 null。
+     *
+     * <p>只认行首：续行（没有时间戳前缀）与 {@code --------- beginning of main} 这类分隔行
+     * 都返回 null，由调用方回退全量 —— 宁可慢一轮，也不能拿错误的起点去 {@code -T}。
+     */
+    static String lastLogTimestamp(String line) {
+        if (line == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = LOG_TIMESTAMP.matcher(line);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /**
+     * 增量路径单轮最多回多少行（安全上限）。
+     *
+     * <p>正常轮次只有几行到几十行；这个上限只用来兜住「设备安静很久后突然爆一大堆」的极端情况，
+     * 与首轮的截断（{@code sudpanel.logcat-tail-lines}）是两件事，不要合并成一个配置。
+     */
+    private static final int INCREMENT_MAX_LINES = 20000;
+
+    /**
+     * 本轮该截多少行：增量走大上限，首轮/回退走配置值（一屏的量）。
+     *
+     * <p>抽成纯函数是为了能压边界 —— 这两个数字的作用完全不同（一个防丢行、一个防卡顿），
+     * 混成一个的时候就是「首轮蹦两万行」那次。
+     *
+     * @param incremental 是否走的 -T 增量路径
+     * @param limitLines  配置的首轮/回退上限（{@code sudpanel.logcat-tail-lines}）
+     * @return 截断行数；小于等于 0 表示不截断
+     */
+    static int capFor(boolean incremental, int limitLines) {
+        return incremental ? INCREMENT_MAX_LINES : limitLines;
+    }
+
+    /** logcat threadtime 格式的时间戳前缀：{@code MM-DD HH:MM:SS.mmm}。 */
+    private static final java.util.regex.Pattern LOG_TIMESTAMP =
+            java.util.regex.Pattern.compile("^(\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})");
 
     /**
      * 取一段文本的**最后 n 行**（纯函数，单独抽出来才压得住边界）。

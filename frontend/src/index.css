@@ -48,6 +48,14 @@
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* 原生控件的配色跟随主题（2026-10-22）。
+   没有这一条时，浏览器按「浅色」绘制原生弹层：<select> 展开的选项列表会变成白底，
+   与深色界面割裂（使用者说的「下拉变成白色半透明」）。
+   原生弹层内部**无法用 CSS 定制**，color-scheme 是唯一能影响它的开关：
+   设成 dark 后，选项列表、勾选标记、滚动条都按深色绘制，与界面一致。 */
+:root { color-scheme: light; }
+html.dark { color-scheme: dark; }
+
 :root {
     --background: oklch(0.985 0 0);
     --foreground: oklch(0.145 0 0);
@@ -235,4 +243,641 @@ select:not([multiple]):focus {
 
 .custom-dark-scrollbar::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.38);
+}
+
+/* dashdot式材质：静态渐变作背景，玻璃只用于容器；数据底板保持清晰。
+   不给根节点添加filter/transform，避免破坏Radix Portal和fixed定位。 */
+html[data-appearance] {
+  --background: #eef2f8;
+  --foreground: #172235;
+  --card: #ffffff;
+  --card-foreground: #172235;
+  --popover: #ffffff;
+  --popover-foreground: #172235;
+  --muted: #e7edf5;
+  --muted-foreground: #475569;
+  --secondary: #e5ecf5;
+  --secondary-foreground: #172235;
+  --border: rgb(30 50 80 / 18%);
+  --input: rgb(30 50 80 / 27%);
+  --sidebar: #ffffff;
+  --sidebar-foreground: #172235;
+  --sidebar-border: rgb(30 50 80 / 16%);
+  --accent: color-mix(in srgb, var(--primary) 13%, var(--card));
+  --accent-foreground: var(--foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--foreground);
+  --page-tint: 75%;
+  --surface-glass: color-mix(in srgb, var(--card) calc(var(--surface-opacity) * 100%), transparent);
+  --surface-elevated: color-mix(in srgb, var(--card) calc(var(--surface-opacity) * 68%), transparent);
+  --surface-menu: color-mix(in srgb, var(--card) calc(var(--surface-opacity) * 48%), transparent);
+  --surface-control: color-mix(in srgb, var(--card) calc(var(--control-opacity, 0) * 100%), transparent);
+  --control-film: color-mix(in srgb, var(--card) calc(var(--control-opacity, 0) * 100%), transparent);
+  --surface-reading: color-mix(in srgb, var(--card) calc(var(--surface-opacity) * 55%), transparent);
+  --wallpaper-shade: rgb(239 245 255 / 14%);
+  --scroll-thumb: rgb(51 65 85 / 35%);
+}
+html.dark[data-appearance] {
+  --background: #101827;
+  --foreground: #eff4fc;
+  --card: #172235;
+  --card-foreground: #eff4fc;
+  --popover: #1c2940;
+  --popover-foreground: #eff4fc;
+  --muted: #24334b;
+  --muted-foreground: #bdc8d9;
+  --secondary: #293850;
+  --secondary-foreground: #eff4fc;
+  --border: rgb(202 218 243 / 22%);
+  --input: rgb(202 218 243 / 30%);
+  --sidebar: #172235;
+  --sidebar-foreground: #eff4fc;
+  --sidebar-border: rgb(202 218 243 / 20%);
+  --page-tint: 22%;
+  --wallpaper-shade: rgb(5 12 27 / 42%);
+  --scroll-thumb: rgb(202 218 243 / 35%);
+}
+html[data-appearance] body {
+  /* 无图片时为均匀纯色；两项背景色只参与这一底色，不再内置风景图。 */
+  background-color: color-mix(in srgb, var(--background) 90%, color-mix(in srgb, var(--page-color-a), var(--page-color-b)));
+  background-image: none;
+  background-size: cover;
+  background-position: center;
+  background-attachment: fixed;
+}
+html[data-appearance][data-custom-background="true"] body {
+  background-image: linear-gradient(var(--wallpaper-shade), var(--wallpaper-shade)), var(--page-background-image);
+}
+html[data-appearance] .app-shell { background: transparent; }
+html[data-appearance] .app-main { background: transparent; }
+.app-sidebar-device-icon { display: none; }
+/* 关键字只读刷新仍锁操作，但不把整表按钮和输入框反复调暗、恢复。 */
+[data-testid="logcat-keyword-menu"][data-keyword-loading="true"] [data-keyword-read-lock]:disabled { opacity: 1; }
+/* 环境重读保留已有表单；只读锁不触发整窗控件由淡到亮的闪动。 */
+[data-testid="environment-dialog"][data-env-loading="true"] :is([data-env-read-lock]:disabled, [data-env-read-lock] :disabled) { opacity: 1; }
+/* 图标侧栏是独立紧凑布局，不能把完整设备说明硬塞进48px宽度。移动抽屉仍保留完整内容。 */
+[data-slot="sidebar"][data-collapsible="icon"] .app-sidebar-label { display: none; }
+[data-slot="sidebar"][data-collapsible="icon"] :is(.app-sidebar-header, .app-sidebar-footer) { padding-inline: 8px; }
+[data-slot="sidebar"][data-collapsible="icon"] .app-sidebar-brand { justify-content: center; gap: 0; padding-inline: 0; }
+[data-slot="sidebar"][data-collapsible="icon"] .app-sidebar-logo { width: 32px; height: 32px; }
+[data-slot="sidebar"][data-collapsible="icon"] .app-sidebar-devices { padding-inline: 0; }
+[data-slot="sidebar"][data-collapsible="icon"] :is(.app-sidebar-device-select, .app-sidebar-device-refresh, .app-sidebar-device-status) {
+  width: 32px; height: 32px; min-width: 0; padding: 0; gap: 0; justify-content: center;
+}
+[data-slot="sidebar"][data-collapsible="icon"] .app-sidebar-device-select > :is([data-slot="select-value"], svg:last-child) { display: none; }
+[data-slot="sidebar"][data-collapsible="icon"] .app-sidebar-device-icon { display: block; }
+html[data-appearance] [data-slot="sidebar-inner"],
+html[data-appearance] .app-toolbar,
+html[data-appearance] [data-slot="card"],
+html[data-appearance] .glass-card {
+  --material-blur: var(--glass-blur);
+  background: var(--surface-glass);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  box-shadow: 0 12px 32px rgb(15 23 42 / var(--surface-shadow-alpha)), inset 0 1px 0 rgb(255 255 255 / 15%);
+  border-color: var(--border);
+}
+html[data-appearance] [data-slot="card"] { border-radius: var(--glass-radius); }
+html[data-appearance] [data-slot="card-header"] { border-radius: var(--glass-radius) var(--glass-radius) 0 0; }
+html[data-appearance] [data-slot="card-footer"] { border-radius: 0 0 var(--glass-radius) var(--glass-radius); }
+html[data-appearance] [data-slot="dialog-content"],
+html[data-appearance] [data-slot="select-content"],
+html[data-appearance] [data-slot="sheet-content"],
+html[data-appearance] [data-slot="tooltip-content"],
+html[data-appearance] .glass-panel {
+  --material-blur: min(var(--glass-blur), 14px);
+  background: var(--surface-elevated);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  border-radius: var(--glass-radius);
+  box-shadow: 0 24px 72px rgb(4 12 28 / 30%), inset 0 1px 0 rgb(255 255 255 / 35%);
+}
+html[data-appearance] [data-slot="dialog-overlay"] {
+  --dialog-overlay-shade: rgb(4 12 28 / calc(var(--surface-opacity) * .14));
+  background: var(--dialog-overlay-shade);
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+/* Radix Portal的overlay/content是body同级；只绘顶层一份遮罩，不逐层叠黑与模糊。 */
+html[data-appearance] body > [data-slot="dialog-overlay"]:has(~ [data-slot="dialog-overlay"]) { background: transparent; }
+/* 环境窗口进退时保留原遮罩，避免旧遮罩抽空而新遮罩尚未淡入。 */
+html[data-appearance] body > [data-slot="dialog-overlay"]:has(+ [data-glass-stack="preserve"][data-state="open"]) { background: var(--dialog-overlay-shade); }
+html[data-appearance] body > [data-slot="dialog-overlay"]:has(+ [data-glass-stack="preserve"][data-state="open"]) ~ [data-slot="dialog-overlay"] { background: transparent; }
+html[data-appearance] [data-slot="dialog-content"] section {
+  background-color: var(--surface-reading);
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html[data-appearance] .chart-surface,
+html[data-appearance] .recharts-wrapper,
+html[data-appearance] [data-slot="table-container"],
+html[data-appearance] [data-testid="logcat-scroll"],
+html[data-appearance] pre {
+  background-color: var(--surface-reading);
+  border-radius: min(var(--glass-radius), 16px);
+}
+html[data-appearance] .recharts-cartesian-axis-tick-value { fill: var(--muted-foreground); }
+html[data-appearance] .recharts-default-tooltip { background-color: var(--popover) !important; color: var(--popover-foreground) !important; }
+html[data-appearance] [data-slot="input"]:not(.text-transparent),
+html[data-appearance] textarea:not(.text-transparent),
+html[data-appearance] [data-slot="select-trigger"],
+html[data-appearance] select:not([multiple]) {
+  background-color: var(--surface-control);
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+/* 高亮编辑器的输入层必须透明，正文由下层pre/div绘制。 */
+html[data-appearance] input.text-transparent,
+html[data-appearance] textarea.text-transparent {
+  background-color: transparent;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* 可样式化原生select保持value/change及键盘语义，菜单进入浏览器顶层。 */
+@supports (appearance: base-select) {
+  html[data-appearance] select:not([multiple]):not([size]),
+  html[data-appearance] select:not([multiple]):not([size])::picker(select) { appearance: base-select; }
+  html[data-appearance] select:not([multiple]):not([size]) { align-items: center; gap: 8px; background-image: none; }
+  html[data-appearance] select:not([multiple]):not([size])::picker(select) {
+    margin-block: 7px;
+    padding: 6px;
+    max-height: min(360px, 50svh);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--surface-menu);
+    color: var(--popover-foreground);
+    -webkit-backdrop-filter: blur(min(var(--glass-blur), 12px)) saturate(140%);
+    backdrop-filter: blur(min(var(--glass-blur), 12px)) saturate(140%);
+    box-shadow: 0 18px 50px rgb(4 12 28 / 25%), inset 0 1px 0 rgb(255 255 255 / 25%);
+    overflow-y: auto;
+  }
+  html[data-appearance] select:not([multiple]):not([size]) option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    margin: 2px 0;
+    padding: 7px 11px;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  html[data-appearance] select:not([multiple]):not([size]) option:hover,
+  html[data-appearance] select:not([multiple]):not([size]) option:focus-visible { background: var(--accent); outline: none; }
+  html[data-appearance] select:not([multiple]):not([size]) option:checked { background: var(--accent); font-weight: 600; }
+  html[data-appearance] select:not([multiple]):not([size]) option:disabled { opacity: .45; }
+  html[data-appearance] select:not([multiple]):not([size])::picker-icon { color: var(--muted-foreground); margin-inline-start: auto; }
+  html[data-appearance] select:not([multiple]):not([size]):open::picker-icon { rotate: 180deg; }
+  html[data-appearance] select:not([multiple]):not([size]) option::checkmark { color: var(--primary); }
+}
+html[data-appearance] .module-icon {
+  width: 44px; height: 44px;
+  background: var(--module-color, var(--primary));
+  color: #fff; border: 0;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--module-color, var(--primary)) 25%, transparent);
+}
+html[data-appearance] [data-module="verify"] { --module-color: #087f5b; }
+html[data-appearance] [data-module="perf"] { --module-color: #a23a12; }
+html[data-appearance] [data-module="monitor"] { --module-color: #087e8b; }
+html[data-appearance] [data-module="apitest"] { --module-color: #6d3bc0; }
+html[data-appearance] [data-module="logcat"] { --module-color: #b62c62; }
+html[data-appearance] * { scrollbar-color: var(--scroll-thumb) transparent; }
+html[data-appearance] ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); }
+html[data-reduced-effects="true"] [data-slot="card"],
+html[data-reduced-effects="true"] [data-slot="sidebar-inner"],
+html[data-reduced-effects="true"] [data-slot="dialog-content"],
+html[data-reduced-effects="true"] [data-slot="select-content"],
+html[data-reduced-effects="true"] [data-slot="dialog-overlay"],
+html[data-reduced-effects="true"] .glass-panel,
+html[data-reduced-effects="true"] .glass-card,
+html[data-reduced-effects="true"] .app-toolbar {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html[data-appearance][data-reduced-effects="true"] body { background-image: none; }
+html[data-reduced-effects="true"] *, html[data-reduced-effects="true"] *::before, html[data-reduced-effects="true"] *::after {
+  animation-duration: 0s !important;
+  transition-duration: 0s !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-appearance] *, html[data-appearance] *::before, html[data-appearance] *::after { animation-duration: 0s !important; transition-duration: 0s !important; }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-appearance] [data-slot="card"], html[data-appearance] [data-slot="sidebar-inner"], html[data-appearance] .app-toolbar { background: var(--card); }
+  html[data-appearance] [data-slot="dialog-content"], html[data-appearance] [data-slot="select-content"] { background: var(--popover); }
+}
+
+@supports (appearance: base-select) {
+  html[data-reduced-effects="true"] select::picker(select) { background: var(--popover); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+/* 动画值只影响当前玻璃层，不能每帧沿用例/图表整棵子树继承重算。 */
+@property --liquid-x { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --liquid-y { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --liquid-rx { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+@property --liquid-ry { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+@property --liquid-scale { syntax: '<number>'; inherits: false; initial-value: 1; }
+@property --liquid-light-x { syntax: '<percentage>'; inherits: false; initial-value: 50%; }
+@property --liquid-light-y { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
+
+/* 液态边缘：常驻背景折射 + 悬停高光，弹性仅改变视觉，不改布局。 */
+html[data-appearance] :is([data-slot="card"],[data-slot="dialog-content"],[data-slot="select-content"]) {
+  position: relative;
+  isolation: isolate;
+  /* 材质由容器自身常驻合成。负z-index伪元素叠加变换/滚动后代时，
+     实际GPU路径会偶发丢掉整片正文；backdrop只采容器背后，不滤自身文字。 */
+  --glass-material: var(--surface-glass);
+  background: var(--glass-material);
+  -webkit-backdrop-filter: blur(var(--material-blur, var(--glass-blur))) var(--liquid-refraction, blur(0px)) saturate(1.12);
+  backdrop-filter: blur(var(--material-blur, var(--glass-blur))) var(--liquid-refraction, blur(0px)) saturate(1.12);
+  /* 弹簧由rAF驱动；duration工具类不能给transform再套一层过渡。 */
+  transition-property: color, border-color, box-shadow;
+}
+html[data-appearance] :is([data-slot="dialog-content"],[data-slot="sheet-content"]) { --glass-material: var(--surface-elevated); }
+html[data-appearance] [data-slot="select-content"] { --glass-material: var(--surface-menu); --material-blur: min(var(--glass-blur), 10px); }
+/* Select也会用aria-hidden隐藏父窗的读屏树；只有真正叠加Dialog才改变父材质。 */
+html[data-appearance] [data-slot="dialog-content"][aria-hidden="true"]:has(~ [data-slot="dialog-content"][data-state="open"]) { --glass-material: var(--surface-control); }
+html[data-appearance] [data-slot="dialog-content"] [data-slot="card"] { --glass-material: var(--surface-reading); }
+html[data-appearance] [data-slot="dialog-content"][aria-hidden="true"]:has(~ [data-slot="dialog-content"][data-state="open"]) [data-slot="card"] { --glass-material: transparent; }
+/* 上层环境窗口只接管输入，下层管理窗口及其底板不抽空。 */
+html[data-appearance] [data-slot="dialog-content"][data-glass-stack="preserve"][aria-hidden="true"]:has(~ [data-slot="dialog-content"][data-state="open"]) { --glass-material: var(--surface-elevated); }
+html[data-appearance] [data-slot="dialog-content"][data-glass-stack="preserve"][aria-hidden="true"]:has(~ [data-slot="dialog-content"][data-state="open"]) [data-slot="card"] { --glass-material: var(--surface-reading); }
+html[data-appearance] :is([data-slot="dialog-footer"]) { background: transparent; }
+html[data-appearance] [data-slot="tooltip-content"] { background: var(--surface-menu); color: var(--foreground); }
+html[data-appearance] [data-slot="tooltip-content"] svg { fill: var(--surface-menu); }
+
+/* 控件共享轻量玻璃边缘；不为每个按钮创建SVG滤镜或常驻合成层。 */
+html[data-appearance] :is([data-slot="button"]:not([data-variant="link"]),[data-slot="select-trigger"],[role="tab"],button:not([data-slot])) {
+  background-color: var(--surface-control);
+  background-image: linear-gradient(135deg, rgb(255 255 255 / 10%), transparent 45%, rgb(255 255 255 / 3%));
+  border-color: var(--border);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 20%), inset 0 -1px 0 rgb(0 0 0 / 10%);
+  transition-property: color, background-color, border-color, box-shadow, transform;
+  transition-duration: 120ms;
+  transition-timing-function: cubic-bezier(.2,.8,.2,1);
+}
+html[data-appearance] [data-slot="button"][data-variant="default"] {
+  background-color: color-mix(in srgb, var(--primary) calc(var(--surface-opacity) * 100%), transparent);
+  color: var(--glass-primary-foreground);
+}
+html[data-appearance] [data-slot="button"][data-variant="destructive"] {
+  background-color: color-mix(in srgb, var(--destructive) calc(var(--surface-opacity) * 35%), transparent);
+}
+html[data-appearance] :is([data-slot="button"],[data-slot="select-trigger"])::before {
+  content: ''; display: none; position: absolute; inset: 0; padding: 1px; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 0%, rgb(255 255 255 / 85%), transparent 75%);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude;
+  opacity: 0;
+  /* 空闲控件不保留遮罩绘制层；离开时允许高光淡出后再移除。 */
+  transition: opacity 120ms ease-out, display 120ms allow-discrete;
+}
+html[data-appearance] :is([data-slot="button"],[data-slot="select-trigger"]):is(:hover,:focus-visible):not(:disabled)::before { display: block; opacity: 1; }
+@starting-style {
+  html[data-appearance] :is([data-slot="button"],[data-slot="select-trigger"]):is(:hover,:focus-visible):not(:disabled)::before { opacity: 0; }
+}
+html[data-appearance] :is([data-slot="button"],[data-slot="select-trigger"]):active:not(:disabled) { transform: none; }
+html[data-appearance] :is([data-slot="select-item"],select option):is(:hover,[data-highlighted]) {
+  background: color-mix(in srgb, var(--primary) 15%, var(--surface-control));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 15%);
+}
+html[data-appearance] [role="tab"][aria-selected="true"] { background-color: color-mix(in srgb, var(--primary) 22%, var(--surface-control)); }
+html[data-reduced-effects="true"] :is([data-slot="button"],[data-slot="select-trigger"]) { transform: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-appearance] :is([data-slot="button"],[data-slot="select-trigger"]) { transform: none !important; }
+}
+html[data-reduced-effects="true"] {
+  --surface-elevated: var(--surface-glass);
+  --surface-menu: var(--surface-glass);
+  --surface-control: var(--surface-glass);
+  --surface-reading: var(--card);
+}
+/* Dialog/Select 自身已有定位，不能被材质规则改为relative。 */
+html[data-appearance] [data-slot="dialog-content"] { position: fixed; }
+html[data-appearance] [data-slot="select-content"] { position: relative; }
+html[data-appearance] :is([data-slot="card"],[data-slot="dialog-content"],[data-slot="select-content"])::before {
+  --liquid-light-x: inherit;
+  --liquid-light-y: inherit;
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  padding: 1px;
+  background: radial-gradient(ellipse at var(--liquid-light-x,50%) var(--liquid-light-y,0%),rgb(255 255 255 / 90%),rgb(255 255 255 / 8%) 65%);
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude;
+  /* 高光单独合成，更新光位不牵连大面板正文的合成树。 */
+  transform: translateZ(0);
+  will-change: opacity, transform;
+}
+html[data-appearance] [data-liquid-motion="true"] {
+  /* 原组件保留定位，公共位移不旋转或缩放字形。 */
+  will-change: auto;
+}
+html[data-reduced-effects="true"] [data-liquid-motion] { transform: none; will-change: auto; }
+html[data-appearance] [data-liquid-hover="true"]::before { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-appearance] [data-liquid-motion] { transform: none; will-change: auto; }
+  html[data-appearance]:not([data-reduced-effects="true"]) :is([data-slot="card"],[data-slot="dialog-content"],[data-slot="select-content"]) { -webkit-backdrop-filter: blur(var(--glass-blur)); backdrop-filter: blur(var(--glass-blur)); }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-appearance] :is([data-slot="card"],[data-slot="dialog-content"],[data-slot="select-content"]) { background: var(--card); }
+}
+
+/* 字体只随玻璃按整物理像素位移；底板独立形变，正文不缩放或模糊。 */
+html[data-appearance] :is([data-slot="card"],[data-slot="dialog-content"],[data-slot="select-content"])[data-liquid-motion] {
+  transform: none;
+  will-change: auto;
+}
+@property --jelly-x { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --jelly-y { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --jelly-base-x { syntax: '*'; inherits: false; initial-value: 0px; }
+@property --jelly-base-y { syntax: '*'; inherits: false; initial-value: 0px; }
+html[data-appearance] [data-liquid-follow] {
+  translate: calc(var(--jelly-base-x) + var(--jelly-x)) calc(var(--jelly-base-y) + var(--jelly-y));
+  transition-property: color, background-color, border-color, box-shadow;
+}
+html[data-appearance] [data-liquid-position="static"] { position: relative; }
+html[data-appearance] :is([data-slot="button"],[data-slot="select-trigger"],button:not([data-slot])) {
+  border-radius: max(12px, min(var(--glass-radius), 18px));
+}
+html[data-appearance] [data-slot="select-content"] {
+  padding: 0;
+  max-width: calc(100vw - 24px);
+  border-radius: max(16px, min(var(--glass-radius), 24px));
+  max-height: min(var(--radix-select-content-available-height), 50svh, 380px);
+}
+html[data-appearance] [data-slot="select-item"] {
+  min-height: 34px; margin-block: 3px; padding-block: 7px; padding-inline-start: 12px;
+  white-space: normal; overflow-wrap: anywhere;
+  border-radius: 12px;
+}
+html[data-appearance] [data-slot="select-item"][data-select-clipped="true"] { opacity: 0; pointer-events: none; }
+/* 滚动裁剪边界与果冻形变之间预留安全边距。滚动箭头仅绘圆形图标，不创建长条透镜。 */
+html[data-appearance] [data-slot="select-viewport"] { padding: 8px 12px; scroll-padding-block: 8px; }
+html[data-appearance] :is([data-slot="select-scroll-up-button"],[data-slot="select-scroll-down-button"]) {
+  background: transparent; border: 0; box-shadow: none;
+}
+html[data-appearance] :is([data-liquid-option],summary,[role="button"]) { border-radius: max(12px, min(var(--glass-radius), 18px)); }
+/* 折叠时只有胶囊标题，外层不再留一个空的矩形底框；展开内容仍保留原容器。 */
+html[data-appearance] details:not([open]):has(> summary) { background: transparent; border-color: transparent; box-shadow: none; }
+html[data-appearance] [data-liquid-option-glass][data-variant="default"] { color: var(--foreground); }
+@property --option-x { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --option-y { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --option-sx { syntax: '<number>'; inherits: false; initial-value: 1; }
+@property --option-sy { syntax: '<number>'; inherits: false; initial-value: 1.06; }
+@property --option-light-x { syntax: '<percentage>'; inherits: false; initial-value: 50%; }
+@property --option-light-y { syntax: '<percentage>'; inherits: false; initial-value: 50%; }
+@property --option-image-size { syntax: '*'; inherits: false; initial-value: auto; }
+@property --option-image-position { syntax: '*'; inherits: false; initial-value: 0px 0px; }
+/* 基础定位不得覆盖utilities中的absolute/fixed；:where不能跨CSS层降低优先级。 */
+@layer base {
+  :where(html[data-appearance] [data-liquid-option-glass="true"]) { position: relative; }
+}
+@property --liquid-refraction { syntax: '*'; inherits: false; initial-value: blur(0px); }
+html[data-appearance] :is([data-liquid-option],[data-slot="sidebar-menu-button"],[role="tab"],[data-slot="select-item"],[role="option"],[data-slot="dropdown-menu-item"],[data-slot="command-item"],button,[role="button"],summary,[data-slot="button"],:where(input:is([type="checkbox"],[type="radio"]):not([aria-hidden="true"]))) {
+  isolation: isolate;
+  transform: none !important;
+  /* Tailwind独立scale也须禁用。变量防止构建器折成transform:scale(1)，漏掉独立scale。 */
+  --option-static-scale: none;
+  scale: var(--option-static-scale) !important;
+  overflow: visible;
+}
+html[data-appearance] :is([data-liquid-option],[data-slot="sidebar-menu-button"],[role="tab"],[data-slot="select-item"],[role="option"],[data-slot="dropdown-menu-item"],[data-slot="command-item"],button,[role="button"],summary,[data-slot="button"],:where(input:is([type="checkbox"],[type="radio"]):not([aria-hidden="true"])))::before,
+html[data-appearance] :is([data-liquid-option],[data-slot="sidebar-menu-button"],[role="tab"],[data-slot="select-item"],[role="option"],[data-slot="dropdown-menu-item"],[data-slot="command-item"],button,[role="button"],summary,[data-slot="button"],:where(input:is([type="checkbox"],[type="radio"]):not([aria-hidden="true"])))::after {
+  --option-x: inherit; --option-y: inherit; --option-sx: inherit; --option-sy: inherit;
+  --option-light-x: inherit; --option-light-y: inherit;
+  --option-image-size: inherit; --option-image-position: inherit;
+  --liquid-refraction: inherit;
+  content: ''; display: none; position: absolute; inset: 0; z-index: -1;
+  pointer-events: none; border-radius: inherit;
+  opacity: 0;
+  transform: scale(var(--option-sx), var(--option-sy));
+  /* 底板不随悬停挂卸，只有指针高光改变透明度。 */
+  transition: opacity 140ms ease-out;
+}
+html[data-appearance] :is([data-liquid-option],[data-slot="sidebar-menu-button"],[role="tab"],[data-slot="select-item"],[role="option"],[data-slot="dropdown-menu-item"],[data-slot="command-item"],button,[role="button"],summary,[data-slot="button"],:where(input:is([type="checkbox"],[type="radio"]):not([aria-hidden="true"])))::after {
+  z-index: -2;
+  background: linear-gradient(var(--control-film), var(--control-film)), rgb(255 255 255 / 2%);
+  border: 1px solid rgb(255 255 255 / 20%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 32%), inset 0 -1px 0 rgb(255 255 255 / 12%), 0 2px 7px rgb(4 12 28 / 8%);
+  -webkit-backdrop-filter: blur(.6px);
+  backdrop-filter: blur(.6px);
+}
+html[data-appearance] [data-liquid-option-wallpaper="true"]::after {
+  /* 与body使用同一幅本机原图及cover坐标。嵌套弹窗也能看见清晰透镜边带。 */
+  background-image: linear-gradient(var(--control-film), var(--control-film)), linear-gradient(var(--wallpaper-shade), var(--wallpaper-shade)), var(--page-background-image);
+  background-size: var(--option-image-size);
+  background-position: var(--option-image-position);
+  background-origin: border-box;
+  background-repeat: no-repeat;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  filter: var(--liquid-refraction, none);
+}
+html[data-appearance] :is([data-liquid-option],[data-slot="sidebar-menu-button"],[role="tab"],[data-slot="select-item"],[role="option"],[data-slot="dropdown-menu-item"],[data-slot="command-item"],button,[role="button"],summary,[data-slot="button"],:where(input:is([type="checkbox"],[type="radio"]):not([aria-hidden="true"])))::before {
+  padding: 0;
+  mask: none;
+  border: 1px solid rgb(255 255 255 / 36%);
+  background: radial-gradient(ellipse at var(--option-light-x) var(--option-light-y), rgb(255 255 255 / 9%), transparent 65%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 60%), inset 0 -1px 0 rgb(255 255 255 / 18%), 0 3px 10px rgb(4 12 28 / 12%);
+}
+/* 用例首开只绘制滚动视口附近的行，完整DOM和搜索/勾选集合保持。 */
+html[data-appearance] [data-liquid-option="case-row"] { content-visibility: auto; contain-intrinsic-block-size: auto 45px; overflow-clip-margin: 12px; }
+html[data-appearance] [data-liquid-option="case-group"] { content-visibility: auto; contain-intrinsic-block-size: auto 28px; overflow-clip-margin: 12px; }
+html[data-appearance] [data-liquid-option-glass="true"] { background: transparent !important; box-shadow: none !important; border-color: transparent; }
+/* 入口卡片的壁纸已由果冻底板折射；宿主不再重复采样同一滤镜。无壁纸保持回退。 */
+html[data-appearance] [data-slot="card"][role="button"][data-liquid-option-wallpaper="true"] { -webkit-backdrop-filter: none; backdrop-filter: none; }
+html[data-appearance] [data-liquid-option-glass="true"]::before,
+html[data-appearance] [data-liquid-option-glass="true"]::after { display: block; }
+html[data-appearance] [data-liquid-option-glass="true"]::after { opacity: 1; transition: none; }
+html[data-appearance] [data-liquid-option-active="true"]::before { opacity: 1; }
+html[data-appearance] [data-liquid-option-motion="true"] { z-index: 2; }
+html[data-reduced-effects="true"] [data-liquid-option-glass]::before,
+html[data-reduced-effects="true"] [data-liquid-option-glass]::after { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-appearance] [data-liquid-option-glass]::before,
+  html[data-appearance] [data-liquid-option-glass]::after { display: none; }
+}
+html[data-appearance] button[data-log-level] {
+  background: transparent;
+  color: var(--foreground);
+  border: 1px solid var(--input);
+  box-shadow: none;
+}
+
+/* 变量候选也是下拉窗口，使用同一份材质，不覆盖其光标锚点定位。 */
+html[data-appearance] [role="listbox"]:not([data-slot="select-content"]) {
+  background: var(--surface-menu);
+  border-radius: max(16px, min(var(--glass-radius), 24px));
+  -webkit-backdrop-filter: blur(min(var(--glass-blur), 10px)) var(--liquid-refraction, blur(0px));
+  backdrop-filter: blur(min(var(--glass-blur), 10px)) var(--liquid-refraction, blur(0px));
+}
+html[data-reduced-effects="true"] [role="listbox"] { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+/* 透明选择框只用蓝色勾号表达状态；边缘属于同一块会形变的玻璃。 */
+:root { --selection-blue: #2997ff; }
+html :is([data-slot="checkbox"], input:is([type="checkbox"], [type="radio"]):not([aria-hidden="true"])) {
+  --control-film: transparent;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--input);
+  border-radius: 5px;
+  background: transparent !important;
+  color: var(--selection-blue);
+  box-shadow: none;
+  vertical-align: middle;
+}
+html [data-slot="checkbox-face"] {
+  width: 16px; height: 16px; border: 0; background: transparent; box-shadow: none;
+}
+/* 小框透出所在面板本身，避免把原壁纸另贴成一块有色小方片。 */
+html[data-appearance] :is([data-slot="checkbox"], :where(input:is([type="checkbox"], [type="radio"]):not([aria-hidden="true"])))::after {
+  background: transparent !important;
+  filter: none;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 15%);
+}
+html :is([data-slot="checkbox-indicator"], [data-slot="select-indicator"]) {
+  display: inline-grid; place-content: center; background: transparent; color: var(--selection-blue);
+}
+html :is([data-slot="checkbox-indicator"], [data-slot="select-indicator"]) > svg {
+  width: 14px; height: 14px; stroke-width: 2.75;
+}
+html [data-slot="checkbox-indicator"][data-state="checked"] > [data-check-mark="indeterminate"],
+html [data-slot="checkbox-indicator"][data-state="indeterminate"] > [data-check-mark="checked"] { display: none; }
+html input:is([type="checkbox"], [type="radio"]):not([aria-hidden="true"]) { position: relative; appearance: none; margin: 0; cursor: pointer; }
+/* 原生输入没有可放图标的子元素，before专用于标记，after继续承载玻璃。 */
+html input:is([type="checkbox"], [type="radio"]):not([aria-hidden="true"])::before {
+  content: ''; display: block; position: absolute; inset: 50% auto auto 50%;
+  width: 14px; height: 14px; padding: 0; border: 0; border-radius: 0; z-index: 1;
+  background: var(--selection-blue); box-shadow: none; mask: none;
+  clip-path: polygon(6% 46%, 21% 31%, 43% 53%, 80% 12%, 95% 26%, 44% 86%);
+  transform: translate(-50%, -50%); opacity: 0; pointer-events: none;
+  transition: opacity 120ms ease-out;
+}
+html input:is([type="checkbox"], [type="radio"]):is(:checked, :indeterminate)::before { opacity: 1; }
+html input[type="checkbox"]:indeterminate::before { clip-path: inset(40% 8% round 1px); }
+html input[type="radio"]:not([aria-hidden="true"]) { border-radius: 50%; }
+html input[type="radio"]:not([aria-hidden="true"])::before { width: 7px; height: 7px; border-radius: 50%; clip-path: none; }
+html :is([data-slot="checkbox"], input[type="checkbox"], input[type="radio"]):focus-visible {
+  outline: 2px solid var(--selection-blue); outline-offset: 3px;
+}
+html :is([data-slot="checkbox"], input[type="checkbox"], input[type="radio"]):disabled { cursor: not-allowed; opacity: .5; }
+html :is([data-slot="checkbox"], input[type="checkbox"], input[type="radio"])[aria-invalid="true"] { outline: 2px solid var(--destructive); outline-offset: 2px; }
+
+/* 不在宿主绘固定outline：薄蓝边随after的位移、弹性和折射一起运动。 */
+html[data-appearance] :is([data-liquid-option][data-selected="true"], [data-liquid-option][data-current="true"], button[aria-pressed="true"], [role="tab"][aria-selected="true"], [data-slot="select-item"][data-state="checked"], [data-slot="sidebar-menu-button"][data-active="true"], [data-slot="checkbox"][data-state="checked"], [data-slot="checkbox"][data-state="indeterminate"], input:is([type="checkbox"], [type="radio"]):checked)::after {
+  border-color: rgb(41 151 255 / 66%);
+}
+html[data-appearance] button[data-liquid-option-glass][data-log-level][aria-pressed] {
+  background: transparent !important; border: 1px solid transparent; color: var(--foreground); box-shadow: none;
+}
+html button[data-log-level] [data-slot="selection-indicator"],
+html button[aria-pressed="true"] .lucide-check { color: var(--selection-blue); background: transparent; }
+html[data-appearance] button[aria-pressed] { background: transparent !important; color: var(--foreground); }
+html button[data-log-level] [data-slot="selection-indicator"] { width: 14px; height: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  html input:is([type="checkbox"], [type="radio"])::before { transition: none; }
+}
+@media (forced-colors: active) {
+  :root { --selection-blue: Highlight; }
+  html :is([data-slot="checkbox"], input:is([type="checkbox"], [type="radio"])) { border-color: CanvasText; }
+  html :is([data-slot="checkbox-indicator"], [data-slot="select-indicator"]),
+  html input:is([type="checkbox"], [type="radio"])::before { forced-color-adjust: none; }
+}
+
+/* 大窗口固定取本机底图；独立图片层不采样父级业务控件，也不滤正文。 */
+@property --scene-color { syntax: '<color>'; inherits: false; initial-value: transparent; }
+@property --scene-radius { syntax: '*'; inherits: false; initial-value: 0px; }
+@property --scene-image { syntax: '*'; inherits: false; initial-value: none; }
+@property --scene-shade { syntax: '<color>'; inherits: false; initial-value: transparent; }
+@property --scene-size { syntax: '*'; inherits: false; initial-value: auto; }
+@property --scene-position { syntax: '*'; inherits: false; initial-value: 0px 0px; }
+html[data-appearance] [data-liquid-scene="true"] {
+  isolation: isolate;
+  background-color: var(--scene-color) !important;
+  background-image: linear-gradient(var(--scene-shade),var(--scene-shade)),var(--scene-image) !important;
+  background-size: var(--scene-size); background-position: var(--scene-position); background-origin: border-box; background-repeat: no-repeat;
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important; filter: none !important;
+}
+html[data-appearance] [data-liquid-scene="true"]::after {
+  --liquid-refraction: inherit;
+  --scene-color: inherit; --scene-radius: inherit; --scene-image: inherit; --scene-shade: inherit; --scene-size: inherit; --scene-position: inherit;
+  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  border-radius: inherit; clip-path: inset(0 round var(--scene-radius));
+  background-color: var(--scene-color);
+  background-image: linear-gradient(var(--glass-material, transparent), var(--glass-material, transparent)), linear-gradient(var(--scene-shade),var(--scene-shade)),var(--scene-image);
+  background-size: var(--scene-size); background-position: var(--scene-position); background-origin: border-box; background-repeat: no-repeat;
+  filter: blur(var(--material-blur, var(--glass-blur))) var(--liquid-refraction, blur(0px)) saturate(1.12);
+}
+
+/* 下拉菜单保留既有入场；窗口直接显示，静态标记只保留玻璃样式。 */
+:root { --popup-enter-duration: 280ms; --popup-enter-easing: cubic-bezier(.22,.61,.36,1); }
+html[data-appearance] [data-popup-motion] {
+  opacity: 1; animation: none;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 25%) !important;
+}
+@keyframes popup-unfold-down {
+  from { clip-path: inset(0 0 100% 0 round var(--glass-radius)); }
+  to { clip-path: inset(0 round var(--glass-radius)); }
+}
+html[data-appearance] [data-popup-motion="menu"][data-popup-enter="running"] {
+  animation: popup-unfold-down var(--popup-enter-duration) var(--popup-enter-easing);
+}
+html[data-appearance] [data-popup-motion="static"] { animation: none !important; clip-path: none; }
+html[data-appearance] [data-popup-motion][data-state="closed"] { animation: none; pointer-events: none; }
+html[data-appearance] [data-slot="sheet-overlay"] {
+  --dialog-overlay-shade: rgb(4 12 28 / calc(var(--surface-opacity) * .14));
+  background: var(--dialog-overlay-shade);
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+}
+html[data-appearance] :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) {
+  animation: none !important; transition: none !important;
+}
+html[data-reduced-effects="true"] [data-popup-motion] { animation: none !important; }
+html[data-reduced-effects="true"] :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"], [data-sonner-toast]) { transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-appearance] [data-popup-motion] { animation: none !important; }
+  html[data-appearance] :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { transition: none !important; }
+}
+
+/* #173 三处选择列表退出果冻/折射，保留原主题、普通悬停和静态选择提示。 */
+html[data-appearance] :is([data-liquid-effects="off"], [data-liquid-effects="off"] *) {
+  --liquid-refraction: none !important;
+}
+html[data-appearance] :is([data-liquid-effects="off"], [data-liquid-effects="off"] [data-liquid-follow]) {
+  translate: none !important;
+}
+html[data-appearance] [data-liquid-effects="off"]::before,
+html[data-appearance] [data-liquid-effects="off"]::after,
+html[data-appearance] [data-liquid-effects="off"] :is([data-liquid-option], [data-liquid-option-glass], [data-slot="card"], button, summary, [role="button"]):not(input)::before,
+html[data-appearance] [data-liquid-effects="off"] :is([data-liquid-option], [data-liquid-option-glass], [data-slot="card"], button, summary, [role="button"])::after,
+html[data-appearance] [data-liquid-effects="off"] input:is([type="checkbox"], [type="radio"])::after {
+  content: none !important;
+  display: none !important;
+}
+/* 蓝边改在本体绘制，不依赖已撤去的果冻伪层，也不改变行尺寸。 */
+html[data-appearance] [data-liquid-effects="off"] [data-liquid-option][data-selected="true"] {
+  background-color: color-mix(in srgb, var(--selection-blue) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--selection-blue) 66%, transparent);
+}
+html[data-appearance] [data-liquid-effects="off"] [data-liquid-option][data-selected="true"]:hover {
+  background-color: color-mix(in srgb, var(--selection-blue) 13%, transparent);
+}
+html[data-appearance] [data-liquid-effects="off"] button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--selection-blue);
+}
+html[data-appearance] [data-liquid-effects="off"] :is([data-slot="checkbox"][data-state="checked"], [data-slot="checkbox"][data-state="indeterminate"], input:is([type="checkbox"], [type="radio"]):checked) {
+  border-color: var(--selection-blue);
+}
+html[data-appearance] [data-liquid-effects="off"] :is([data-liquid-option]:focus-within, button:focus-visible) {
+  outline: 2px solid var(--selection-blue);
+  outline-offset: -2px;
 }
