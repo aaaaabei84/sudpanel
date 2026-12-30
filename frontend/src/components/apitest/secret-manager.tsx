@@ -37,7 +37,7 @@ export function SecretManager({ envId }: { envId: number }) {
   return <>
     <Button type="button" size="sm" variant="outline" onClick={() => { setOpen(true); void load() }}>本机秘密引用</Button>
     <Dialog open={open} onOpenChange={v => { if (busy) return; if (!v && dirty) { setDiscard(true); return }; setOpen(v); if (!v) { ++generation.current; clear() } }}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>当前环境的本机秘密引用</DialogTitle></DialogHeader>
-      <p className="text-xs text-muted-foreground">在变量表勾选“敏感”，把复制的 secret:// 引用填入值；应用密钥也可直接填引用。环境绑定，缺失或停用会阻止发送。本机加密库随配对备份恢复；Keychain 只引用已有密码项，不修改系统凭据。</p>
+      <p className="text-xs text-muted-foreground">变量值和应用密钥可使用 secret:// 引用。引用按环境绑定，缺失或停用会阻止发送。Keychain 仅引用已有项。</p>
       {discard && <div role="alert" className="space-y-2 rounded border p-2 text-xs">新引用尚未保存。<div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setDiscard(false)}>继续编辑</Button><Button size="sm" onClick={() => { clear(); ++generation.current; setOpen(false) }}>放弃新引用</Button></div></div>}
       {error && <p role="alert" className="break-words text-xs text-red-600">{error}</p>}
       <div className="space-y-2 rounded border p-3">

@@ -328,8 +328,21 @@ public class ApiRunner {
         next.method(method,dropBody?HttpRequest.BodyPublishers.noBody():old.bodyPublisher().orElse(HttpRequest.BodyPublishers.noBody()));return next.build();
     }
 
+    /** 首次正文订阅 / 响应与允许重发的决定互斥，防止已经判定重试的旧请求再发布正文。 */
+    private static final class ExchangeDelivery {
+        private boolean started, sealed;
+        synchronized boolean start() {
+            if (sealed) return false;
+            started=true; return true;
+        }
+        synchronized boolean sealUnstarted() {
+            if (started) return false;
+            sealed=true; return true;
+        }
+    }
+
     private HttpResponse<byte[]> awaitResponse(HttpClient client, HttpRequest request, int limit, long deadline,
-                                               java.util.concurrent.atomic.AtomicBoolean exchangeStarted) throws Exception {
+                                               ExchangeDelivery delivery) throws Exception {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) throw new java.net.http.HttpTimeoutException("请求总时限已到");
         RequestControl control=requestControl.get();
@@ -337,22 +350,22 @@ public class ApiRunner {
         java.util.concurrent.CompletableFuture<HttpResponse<byte[]>> future;
         var publisher=request.bodyPublisher().orElse(HttpRequest.BodyPublishers.noBody());
         // 非固定非空正文无法凭发布状态证明安全重发，保守禁止。
-        if(publisher.contentLength()<=0)exchangeStarted.set(true);
+        if(publisher.contentLength()<=0)delivery.start();
         var tracked=new HttpRequest.BodyPublisher(){
             public long contentLength(){return publisher.contentLength();}
             public void subscribe(java.util.concurrent.Flow.Subscriber<? super java.nio.ByteBuffer> subscriber){
-                publisher.subscribe(new java.util.concurrent.Flow.Subscriber<java.nio.ByteBuffer>(){
-                    public void onSubscribe(java.util.concurrent.Flow.Subscription subscription){subscriber.onSubscribe(subscription);}
-                    public void onNext(java.nio.ByteBuffer item){if(item.hasRemaining())exchangeStarted.set(true);subscriber.onNext(item);}
-                    public void onError(Throwable failure){subscriber.onError(failure);}
-                    public void onComplete(){subscriber.onComplete();}
+                if (delivery.start()) { publisher.subscribe(subscriber); return; }
+                subscriber.onSubscribe(new java.util.concurrent.Flow.Subscription() {
+                    public void request(long n) {}
+                    public void cancel() {}
                 });
+                subscriber.onError(new java.util.concurrent.CancellationException("该次连接已失败，原请求体已关闭"));
             }
         };
         HttpRequest.Builder sendingBuilder=HttpRequest.newBuilder(request,(name,value)->true).method(request.method(),tracked);
         if(Boolean.TRUE.equals(sceneHandshakeGuard.get())&&publisher.contentLength()>0)sendingBuilder.expectContinue(true);
         HttpRequest sending=sendingBuilder.build();
-        HttpResponse.BodyHandler<byte[]> handler=info->{exchangeStarted.set(true);return ApiTransport.bounded(limit,"HEAD".equals(request.method())).apply(info);};
+        HttpResponse.BodyHandler<byte[]> handler=info->{delivery.start();return ApiTransport.bounded(limit,"HEAD".equals(request.method())).apply(info);};
         if(control!=null){synchronized(control){if(control.cancelled.get())throw new java.util.concurrent.CancellationException("用户取消请求");control.sent=true;future=client.sendAsync(sending,handler);control.future=future;}}
         else future=client.sendAsync(sending,handler);
         try { return future.get(remaining, java.util.concurrent.TimeUnit.NANOSECONDS); }
@@ -614,11 +627,15 @@ public class ApiRunner {
             boolean digestAttempted=false;String digestChallenge=null;ApiHttpProfiles.Input digestCredentials=null;
             HttpResponse<byte[]> response;boolean responseSeen=false;
             while (true) {
-                var exchangeStarted=new java.util.concurrent.atomic.AtomicBoolean();
-                try{response = awaitResponse(client(effectiveKey,request.uri()), request, responseLimit, deadline,exchangeStarted);}
-                catch(javax.net.ssl.SSLHandshakeException failure){
-                    // 只标记首次HTTP交换前中断的TLS握手。跳转、鉴权和正文超时不得重放初始写请求。
-                    if(Boolean.TRUE.equals(sceneHandshakeGuard.get())&&!responseSeen&&!exchangeStarted.get()&&ApiTlsFailure.interruptedHandshake(failure))metadata.put("retryableTlsHandshake",true);
+                var delivery=new ExchangeDelivery();
+                try{response = awaitResponse(client(effectiveKey,request.uri()), request, responseLimit, deadline,delivery);}
+                catch(IOException failure){
+                    // 仅首次交换、尚未发布正文且无响应时，按实际异常类型放行。普通请求超时不证明建连失败。
+                    if(Boolean.TRUE.equals(sceneHandshakeGuard.get()) && !responseSeen && delivery.sealUnstarted()){
+                        if(ApiTlsFailure.interruptedHandshake(failure))metadata.put("retryableTlsHandshake",true);
+                        else if((failure instanceof java.net.http.HttpConnectTimeoutException || failure instanceof java.net.ConnectException)
+                                && !ApiTlsFailure.certificate(failure))metadata.put("retryableConnectFailure",true);
+                    }
                     throw failure;
                 }
                 responseSeen=true;
@@ -777,6 +794,9 @@ public class ApiRunner {
 
     /** 把异常转成人能看懂的一句话 —— 「Connection refused」这种原文对排查帮助不大。 */
     private static String explain(Exception e) {
+        if (e instanceof java.net.http.HttpConnectTimeoutException) {
+            return "与目标或代理建立连接超时（建连上限10秒，同时受该请求总时限限制）";
+        }
         if (e instanceof java.net.ConnectException) {
             return "连不上目标地址（对端没在监听，或地址/端口写错，或需要连内网）";
         }

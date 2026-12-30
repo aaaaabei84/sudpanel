@@ -36,7 +36,7 @@ export function ActualCurlExport({ spec, envId, execId, label = '导出实际 cU
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-4xl">
         <DialogHeader><DialogTitle>{execId != null ? '历史应用请求 · cURL' : '本次组装应用请求 · cURL'}</DialogTitle></DialogHeader>
-        <p className="text-xs text-muted-foreground">导出不会发送接口请求。默认隐藏请求头值、查询值和正文；需要复现时，显式包含敏感值后再复制。路径和主机名仍需分享前检查。</p>
+        <p className="text-xs text-muted-foreground">默认隐藏请求头值、查询值和正文，保留主机名和路径。</p>
         <label className="flex items-center gap-2 text-sm"><Checkbox aria-label="cURL 包含敏感值" checked={secrets} onCheckedChange={value => { setResult(null); setSecrets(value === true) }} />包含敏感值（仅本次弹窗）</label>
         {loading && <p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="size-4 animate-spin" />正在组装导出…</p>}
         {current?.error && <p role="alert" className="text-sm text-amber-700 dark:text-amber-400">{current.error}</p>}

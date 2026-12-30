@@ -183,7 +183,7 @@ const BUILTIN_VAR_DOCS: { name: string; from: string; where: string }[] = [
   { name: 'times', from: '当前秒（发送时现取）', where: '地址、请求头、请求体' },
   { name: 'app_id', from: '签名设置里的应用 id', where: '地址、请求头、请求体' },
   { name: 'mg_id', from: '签名设置里的 mg_id', where: '地址、请求头、请求体' },
-  { name: 'nonce', from: '签名设置里的随机串（留空则每次现生成）', where: '地址、请求头、请求体' },
+  { name: 'nonce', from: '签名设置里的随机串（留空时自动生成）', where: '地址、请求头、请求体' },
   { name: 'sign', from: '算好的签名（覆盖替换完变量的那一份请求体）', where: '仅地址与请求头' },
 ]
 
@@ -673,9 +673,6 @@ function BuiltinVarsPanel() {
           </TableBody>
         </Table>
       </div>
-      <p className="text-xs text-muted-foreground">
-        换环境要改的地址前缀放上面那组「环境基址」，别混进请求头变量里。
-      </p>
     </div>
   )
 }
@@ -897,7 +894,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
     setEnvLoading(false)
     if (s.status !== 'fulfilled' || v.status !== 'fulfilled') {
       // 读失败时不允许把空白表单保存回去；重开弹窗可重试。
-      toast.error('环境设置加载失败，请重新打开后重试')
+      toast.error('环境设置加载失败，重新打开可重试')
       return
     }
     committedEnv.current = id
@@ -917,7 +914,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
     if (cached) {
       setVarForm(cached.vars); setSignForm(cached.sign)
       if (cached.needsSecret) toast.info('环境草稿已恢复；之前编辑的密钥需重新填写。')
-      if (cached.baseline !== savedFingerprint) toast.info('环境配置已有更新，请核对草稿后再保存。')
+      if (cached.baseline !== savedFingerprint) toast.info('环境配置已更新，本地草稿与已保存版本不同。')
     }
     setLoadedEnv(id)
   }, [])
@@ -1057,7 +1054,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
         if (seq !== batchSeq.current) return
         const message = e instanceof Error ? e.message : String(e)
         setBatchProgressError(message)
-        if (e instanceof RequestError && e.status === 404) { setBatchMissing(true); setRunning(false); setBatchProgressError('批次不存在或已删除。请从历史列表选择其他批次。'); return }
+        if (e instanceof RequestError && e.status === 404) { setBatchMissing(true); setRunning(false); setBatchProgressError('批次不存在或已删除。'); return }
         if (batchFailures.current++ === 0) toast.error(`批次进度获取失败，将自动重试：${message}`)
         // 查询失败不能证明后台已停止，保留最后一次已知状态。
         nextDelay = Math.min(10000, 1500 * 2 ** Math.min(batchFailures.current, 3))
@@ -1165,7 +1162,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
       return
     }
     if (envs?.some(e => e.id !== activeEnv && e.name === name)) {
-      setEnvRenameError(`已经有叫「${name}」的环境了`)
+      setEnvRenameError(`已有名为「${name}」的环境了`)
       return
     }
     if (envs?.find(e => e.id === activeEnv)?.name === name) {
@@ -1260,7 +1257,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
       setSignForm((f) => ({ ...f, appSecret: '' }))
       setEnvOpen(false)
       if (savedSign.enabled && !savedSign.ready) {
-        toast.error('已保存，但还缺 app_id 或密钥，现在执行会直接报错')
+        toast.error('已保存。签名缺少 app_id 或密钥，当前无法执行。')
       }
     } catch (e) {
       toast.error(`保存失败：${(e as Error).message}`)
@@ -1472,7 +1469,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
   }
 
   const saveCase = async () => {
-    if (form.assertsInvalid) { toast.error('原断言配置无法解析，请先明确修正后保存'); return }
+    if (form.assertsInvalid) { toast.error('原断言配置无法解析，修复后可保存'); return }
     if (!form.url.trim()) {
       toast.error('地址不能为空')
       return
@@ -1578,7 +1575,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
 
   const runPicked = async () => {
     if (picked.size === 0) {
-      toast.error('请先勾选要执行的用例')
+      toast.error('尚未选择用例')
       return
     }
     const seq = selectBatch(null)
@@ -1597,7 +1594,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
 
   const startBatch = async () => {
     if (picked.size === 0) {
-      toast.error('请先勾选要执行的用例')
+      toast.error('尚未选择用例')
       return
     }
     const repeat = forever ? -1 : repeatCount
@@ -1624,7 +1621,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
       await req(`/api/apitest/batches/${activeBatchId}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: immediate ? 'IMMEDIATE' : 'AFTER_CURRENT' }) })
       // 这一条是「请求已收到、但还没停」，用户看不到任何变化，必须说一声；
       // 它不是成功提示，所以留着
-      toast.info(immediate ? '已请求取消当前请求，随后执行末尾兜底清理步骤；请核对服务器是否已经处理请求。' : '已请求停止：当前请求完成后停止普通步骤，并执行已配置的清理步骤')
+      toast.info(immediate ? '已请求取消。服务器可能已处理请求，末尾清理仍会执行。' : '已请求停止：当前请求完成后停止普通步骤，并执行已配置的清理步骤')
     } catch (e) {
       toast.error(`停止失败：${(e as Error).message}`)
     }
@@ -1649,7 +1646,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
     // 导出前明确提醒一次：CSV 里含接口地址与响应内容，属于内部资料
     if (
       !(await confirmAction(
-        `导出的 CSV 含接口地址、请求结果等内容，属于内部资料，请勿外发。\n\n确定导出批次 #${id}？`,
+        `CSV 含内部接口地址和请求结果。\n\n确定导出批次 #${id}？`,
       ))
     ) {
       return
@@ -1680,7 +1677,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
       return
     }
     if (!newCode.message.trim()) {
-      toast.error('说明不能为空')
+      toast.error('返回码说明不能为空')
       return
     }
     try {
@@ -1735,7 +1732,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
   return (
     <div className="space-y-4">
       {Object.entries(listErrors).filter(([, error]) => error).map(([key, error]) => <div key={key} role="status" data-testid={`api-list-error-${key}`} className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 p-3 text-sm"><span>{key}加载失败：{error}。已有结果保留。</span><Button size="sm" variant="outline" onClick={() => void (({ '用例': loadCases, '分组': loadGroups, '批次': loadBatches, '返回码字典': loadCodes } as Record<string, () => Promise<void>>)[key]?.())}>重试{key}</Button></div>)}
-      <div data-testid="quick-open"><EntryCard icon={Send} title="快速调试" desc="选择环境直接发送 HTTP 请求，调通后保存为用例" onClick={() => setQuickOpen(true)} /></div>
+      <div data-testid="quick-open"><EntryCard icon={Send} title="快速调试" onClick={() => setQuickOpen(true)} /></div>
       <RequestWorkbench open={quickOpen} onOpenChange={setQuickOpen} envs={envs ?? []} cases={cases ?? []} groups={groups ?? []} context={queryContext} historyDraft={historyDraft} onSaved={() => { void loadCases(); void loadGroups() }} />
       {/* ==================== 用例管理入口（需求 #48 / #50） ==================== */}
       {/* 用例整块（含分组）收进弹窗，这里只留一张入口卡片。
@@ -1847,7 +1844,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                 <Globe className="h-4 w-4 text-primary/80" />
                 <span className="text-sm font-medium text-foreground/80">{activeGroup === 'all' ? '执行环境' : '当前分组绑定的环境：'}</span>
               </div>
-              {activeGroup === 'all' ? <span className="truncate text-sm text-muted-foreground">按各用例所属分组使用环境；请在具体分组中设置</span> : <NativeSelect
+              {activeGroup === 'all' ? <span className="truncate text-sm text-muted-foreground">沿用各用例分组的环境</span> : <NativeSelect
                 className="h-8 w-64 max-w-[55%] rounded-lg border border-white/10 bg-background/50 px-3 text-sm text-foreground shadow-xs transition-colors cursor-pointer hover:border-primary/50 hover:bg-background/80 focus:border-primary/60 focus:bg-background/90 focus:ring-1 focus:ring-primary/30 outline-none disabled:cursor-wait disabled:opacity-60"
                 value={String(
                   (activeGroup === 'none' ? ungroupedEnvId : (groups ?? []).find((g) => String(g.id) === activeGroup)?.envId) ?? '',
@@ -1893,8 +1890,8 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
               title="新建用例"
               desc={
                 activeGroup === 'all' || activeGroup === 'none'
-                  ? '从零建一条；地址、请求头、请求体都在里面填'
-                  : `新建后自动归到「${
+                  ? undefined
+                  : `所属分组「${
                       (groups ?? []).find((g) => String(g.id) === activeGroup)?.name ?? '当前分组'
                     }」`
               }
@@ -2242,7 +2239,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                           ? '这个分组里没有匹配的用例'
                           : activeGroup === 'all'
                             ? '还没有用例'
-                            : '这个分组还是空的 —— 新建用例时选它，或编辑已有用例改分组'}
+                            : '本组暂无用例'}
                     </div>
                   ) : (
                     visibleCases.map((c) => (
@@ -2345,7 +2342,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                             size="icon"
                             variant="ghost"
                             className="h-7 w-7 hover:text-primary"
-                            title="复制一份（改地址/请求体最常用）"
+                            title="复制用例"
                             onClick={() => void duplicateCase(c)}
                           >
                             <Copy className="h-3.5 w-3.5" />
@@ -2360,9 +2357,6 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
           </div>
 
           <DialogFooter className="shrink-0">
-            <p className="mr-auto text-xs text-muted-foreground">
-              左边选分组、右边勾用例；勾选状态在关掉弹窗后仍然保留。支持整行点击与快捷全选。
-            </p>
             <Button variant="outline" onClick={() => setCasesOpen(false)}>
               关闭
             </Button>
@@ -2456,7 +2450,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
           {/* 结果表 */}
           {execs.length === 0 ? (
             <div className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
-              勾选用例后点「执行选中」
+              暂无执行结果
             </div>
           ) : (
             <div className="overflow-x-auto rounded-md border">
@@ -2547,7 +2541,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                                 onAssert={e.caseId != null && cases?.some(c => c.id === e.caseId) ? row => {
                                   const c = cases?.find(c => c.id === e.caseId)
                                   if (!c) return
-                                  if (assertionsBroken(c.asserts)) { openEdit(c); toast.error('请先明确修复原断言配置'); return }
+                                  if (assertionsBroken(c.asserts)) { openEdit(c); toast.error('原断言配置无效，无法覆盖'); return }
                                   openEdit(c)
                                   setForm(f => ({ ...f, asserts: [...f.asserts, row] }))
                                   toast.info('已加入用例编辑草稿，保存后生效')
@@ -2733,7 +2727,6 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
           <CardTitle className="flex items-center gap-2 text-base">
             <BookOpen className="h-4 w-4" />
             返回码字典
-            <span className="text-xs font-normal text-muted-foreground">内部码可自行补充</span>
           </CardTitle>
           <div className="flex items-center gap-2">
             <Select value={codeScope || 'ALL'} onValueChange={(v) => setCodeScope(v === 'ALL' ? '' : v)}>
@@ -2753,7 +2746,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
               <Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 className="h-8 w-48 pl-7 text-sm"
-                placeholder="搜码或说明"
+                placeholder="搜索返回码或说明"
                 value={codeQuery}
                 onChange={(e) => setCodeQuery(e.target.value)}
               />
@@ -2780,19 +2773,19 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
               </Select>
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">返回码</Label>
+              <Label htmlFor="dict-code-value" className="text-xs">返回码</Label>
               <Input
                 className="h-8 w-28 font-mono text-sm"
-                placeholder="例如 100503"
+                id="dict-code-value"
                 value={newCode.code}
                 onChange={(e) => setNewCode({ ...newCode, code: e.target.value })}
               />
             </div>
             <div className="min-w-[240px] flex-1 space-y-1">
-              <Label className="text-xs">说明</Label>
+              <Label htmlFor="dict-code-description" className="text-xs">说明</Label>
               <Input
                 className="h-8 text-sm"
-                placeholder="这个码在你们环境里代表什么"
+                id="dict-code-description"
                 value={newCode.message}
                 onChange={(e) => setNewCode({ ...newCode, message: e.target.value })}
                 onKeyDown={(e) => {
@@ -2875,7 +2868,6 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
               <Input
                 id="api-name"
                 value={form.name}
-                placeholder="例如：创建订单 - 正常流程"
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
               />
             </div>
@@ -2907,7 +2899,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                 <VarInput
                   id="api-url"
                   value={form.url}
-                  placeholder="http://… 或 https://…"
+                  placeholder="https://…"
                   className="font-mono text-sm"
                   suggestions={urlSuggestions}
                   onChange={(v) => setForm({ ...form, url: v })}
@@ -3021,7 +3013,7 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
                 跳过 HTTPS 证书校验
               </label>
               <span className="text-xs text-amber-700 dark:text-amber-400">
-                含内部地址或凭证：只存本机，外发前先脱敏。
+                用例可能含内部地址及凭据。
               </span>
             </div>
           </fieldset>
@@ -3041,12 +3033,8 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
         open={envOpen}
         onOpenChange={(o) => { if (!o) changeEnv(null); else if (!savingEnv) setEnvOpen(true) }}
       >
-        {/* 宽度必须写成 sm:max-w-* —— 见用例编辑弹窗那条注释。
-            3xl → 4xl（2026-10-04）：变量从两组变三组，还多了一张内置变量清单表。 */}
-        {/* v1.9.3：固定外壳高度 + 内部滚动 —— 切换「变量/签名」时弹窗外壳与顶部
-            区域（标题 / 分段栏 / 环境基址）完全不动，只换中间内容区（使用者实拍反馈：
-            原实现高度由内容决定，切签名时窗口突然变小，非常割裂）。 */}
-        <DialogContent className="flex h-[85vh] max-h-[92vh] flex-col gap-4 overflow-hidden sm:max-w-4xl"
+        {/* 外壳保持固定高度；标题、未保存确认及底部操作常驻，整个表单共用正文滚动区。 */}
+        <DialogContent className="flex h-[85dvh] max-h-[92dvh] flex-col gap-4 overflow-hidden sm:max-w-4xl"
           data-testid="environment-dialog"
           data-env-loading={envLoading && !savingEnv && !envPending && !envRenameOpen ? 'true' : undefined}
           aria-busy={envLoading}
@@ -3057,311 +3045,294 @@ export function ApitestPage({ queryContext, initialBatchId }: { queryContext?: R
             event.preventDefault()
             if (!envRenameBusy.current) setEnvRenameOpen(false)
           }}>
-          <DialogHeader>
+          <DialogHeader className="shrink-0">
             <DialogTitle ref={envTitle} tabIndex={-1}>环境设置</DialogTitle>
           </DialogHeader>
 
-          {envPending && <div role="alert" data-testid="env-unsaved-changes" className="space-y-2 rounded-md border border-amber-500/40 p-3 text-sm"><p>环境设置尚未保存。可保留当前会话中的草稿；已编辑的签名密钥关闭后需重新填写。</p><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => setEnvPending(null)}>继续编辑</Button><Button size="sm" variant="outline" onClick={() => finishEnvNavigation(envPending.nextId, false)}>放弃修改</Button><Button size="sm" onClick={() => finishEnvNavigation(envPending.nextId, true)}>保留草稿</Button></div></div>}
-          {/* 环境卡片行（v1.10.7 #87）：一个环境 = 一套变量 + 一套签名。
-              切卡片 = 换整套；复制沿用分组复制的序号规则；默认环境不可删（兜底用）。 */}
-          <fieldset disabled={savingEnv || envPending != null || envRenameOpen} className="shrink-0" data-testid="env-cards">
-            <div className="mb-1 flex items-center justify-between">
-              <span className="text-xs font-semibold text-muted-foreground">环境</span>
-              {envNewOpen ? (
-                <div className="flex items-center gap-1">
-                  <Input
-                    autoFocus
-                    className="h-6 w-32 text-xs"
-                    placeholder="环境名"
-                    value={envDraft}
-                    onChange={(e) => setEnvDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void createEnv()
-                    }}
-                    data-testid="env-new-input"
-                  />
-                  <Button size="sm" className="h-6 px-2 text-xs" onClick={() => void createEnv()}>
-                    确定
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-xs"
-                    onClick={() => setEnvNewOpen(false)}
-                  >
-                    取消
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-1">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-1.5 text-xs"
-                    onClick={openEnvRename}
-                    disabled={!envs?.some(e => e.id === activeEnv)}
-                    data-testid="env-rename"
-                    title="重命名当前选中的环境"
-                  >
-                    <Pencil className="mr-0.5 h-3 w-3" />
-                    重命名
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-1.5 text-xs"
-                    onClick={() => {
-                      setEnvNewOpen(true)
-                      setEnvDraft('')
-                    }}
-                  >
-                    <Plus className="mr-0.5 h-3 w-3" />
-                    新建
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-1.5 text-xs"
-                    onClick={() => void duplicateEnv()}
-                    title="复制当前环境（变量与签名一起复制）"
-                  >
-                    <Copy className="mr-0.5 h-3 w-3" />
-                    复制
-                  </Button>
-                </div>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(envs ?? []).map((e) => (
-                <button
-                  key={e.id}
-                  type="button"
-                  onClick={() => changeEnv(e.id)}
-                  data-testid={`env-card-${e.id}`}
-                  className={cn(
-                    'group/env flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors',
-                    activeEnv === e.id
-                      ? 'border-primary/40 bg-primary/5 font-medium text-foreground'
-                      : 'text-muted-foreground hover:border-muted-foreground/40',
-                  )}
-                >
-                  <span>{e.name}</span>
-                  {e.isDefault && <span className="rounded bg-muted px-1 text-xs">默认</span>}
-                  {!e.isDefault && (
-                    <span
-                      className="flex items-center opacity-0 transition-opacity group-hover/env:opacity-100"
-                      onClick={(ev) => {
-                        ev.stopPropagation()
-                        void removeEnv(e.id, e.name)
-                      }}
-                      title="删除环境（变量与签名一并删；引用它的分组回到默认环境）"
-                    >
-                      <Trash2 className="h-3 w-3 text-muted-foreground hover:text-red-500" />
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </fieldset>
-
-          {envRenameOpen && <div className="shrink-0 space-y-2 rounded-md border p-3" data-testid="env-rename-editor">
-            <Label htmlFor="env-rename-name">当前环境名称</Label>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input id="env-rename-name" autoFocus maxLength={60} value={envNameDraft}
-                className="h-8 min-w-0 flex-1 text-sm" disabled={renamingEnv}
-                onChange={event => { setEnvNameDraft(event.target.value); setEnvRenameError('') }}
-                onKeyDown={event => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-                    event.preventDefault()
-                    void renameEnvironment()
-                  }
-                }}
-                data-testid="env-rename-input" />
-              <Button size="sm" onClick={() => void renameEnvironment()}
-                disabled={renamingEnv || !envNameDraft.trim()} data-testid="env-rename-save">
-                {renamingEnv ? '保存中…' : '保存名称'}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setEnvRenameOpen(false)}
-                disabled={renamingEnv} data-testid="env-rename-cancel">取消改名</Button>
-            </div>
-            <p className="text-xs text-muted-foreground">仅修改名称，变量、签名及分组绑定保持不变。</p>
-            {envRenameError && <p role="alert" className="text-xs text-red-500" data-testid="env-rename-error">{envRenameError}</p>}
-          </div>}
-
-          {/* 两块用分段切换而不是上下堆着：各自都是一整张表单，堆起来弹窗要高到滚半天 */}
-          <div role="status" aria-live="polite" className="min-h-4 shrink-0 text-xs leading-4 text-muted-foreground">
-            {envReady ? '' : envLoading ? '正在加载当前环境…' : '环境未加载，请重新打开后重试'}
-          </div>
-          <fieldset data-env-read-lock disabled={!envReady || savingEnv || envPending != null || envRenameOpen} className="contents">
-          {envs?.find(environment => environment.id === activeEnv) && <EnvironmentStrict environment={envs.find(environment => environment.id === activeEnv)!} disabled={!envReady || savingEnv || envPending != null || envRenameOpen} onSaved={() => void loadEnvs()} />}
-          <div className="flex gap-0.5 rounded-md border p-0.5">
-            {(
-              [
-                ['vars', '变量'],
-                ['sign', '签名'],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                data-liquid-option="environment-tab"
-                aria-pressed={envTab === k}
-                onClick={() => setEnvTab(k)}
-                className={cn(
-                  'flex-1 rounded px-2 py-1 text-sm',
-                  envTab === k
-                    ? 'bg-muted font-medium text-foreground'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {/* 环境基址提到分段外（v1.9.3）：变量/签名都与它相关，固定在最顶部 ——
-              切换分段时这一行保持不动，不再随内容高度变化跳动（需求：顶部区域不动）。 */}
-          <SecretManager envId={activeEnv} />
-          <p className="text-xs text-muted-foreground">敏感标记控制默认显示与分享遮罩；普通变量仍保存在本机库。需要加密保存请使用本机秘密引用。留空签名密钥表示不修改。</p>
-          <VarTable
-            title="环境基址"
-            hint="在地址里写 {{名称}} 引用（如 {{base}}/api/order）；换环境只改这一行。只在地址里生效，不会进请求头。"
-            rows={varForm.base}
-            onAdd={() => addVar('base')}
-            onChange={(i, patch) => setVar('base', i, patch)}
-            onRemove={(i) => removeVar('base', i)}
-          />
-
-          {/* 内容区（唯一滚动区）：切分段只换这里 */}
-          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-          {envTab === 'vars' ? (
-            <div className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <VarTable
-                  title="地址与请求头变量"
-                  hint="在地址与请求头里写 {{名称}} 引用；与基址同名时以基址为准"
-                  rows={varForm.header}
-                  onAdd={() => addVar('header')}
-                  onChange={(i, patch) => setVar('header', i, patch)}
-                  onRemove={(i) => removeVar('header', i)}
-                />
-                <VarTable
-                  title="请求体变量"
-                  hint="在请求体里写 {{名称}} 引用；只在请求体里生效"
-                  rows={varForm.body}
-                  onAdd={() => addVar('body')}
-                  onChange={(i, patch) => setVar('body', i, patch)}
-                  onRemove={(i) => removeVar('body', i)}
-                />
-              </div>
-              {/* 需求 #40：内置变量清单，和自定义变量放在同一个视图里 */}
-              <BuiltinVarsPanel />
-              <VariableHelp vars={varForm} systemVariables={systemVars} />
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <label className="flex cursor-pointer items-center gap-2 text-sm">
-                <Checkbox
-                  checked={signForm.enabled}
-                  onCheckedChange={(v) => setSignForm((f) => ({ ...f, enabled: v === true }))}
-                />
-                发送前自动签名
-              </label>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="api-sign-appid">应用 id（app_id）</Label>
-                  <Input
-                    id="api-sign-appid"
-                    className="font-mono text-sm"
-                    value={signForm.appId}
-                    onChange={(e) => setSignForm((f) => ({ ...f, appId: e.target.value }))}
-                    placeholder="签名串的第一行"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="api-sign-secret">应用密钥（app_secret）</Label>
-                  <div className="flex items-center gap-1.5">
+          {envPending && <div role="alert" data-testid="env-unsaved-changes" className="shrink-0 space-y-2 rounded-md border border-amber-500/40 p-3 text-sm"><p>环境设置尚未保存。可保留当前会话中的草稿；已编辑的签名密钥关闭后需重新填写。</p><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => setEnvPending(null)}>继续编辑</Button><Button size="sm" variant="outline" onClick={() => finishEnvNavigation(envPending.nextId, false)}>放弃修改</Button><Button size="sm" onClick={() => finishEnvNavigation(envPending.nextId, true)}>保留草稿</Button></div></div>}
+          <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-y-contain -mx-1 px-1 py-1 [scrollbar-gutter:stable]">
+            {/* 环境卡片行（v1.10.7 #87）：一个环境 = 一套变量 + 一套签名。
+                切卡片 = 换整套；复制沿用分组复制的序号规则；默认环境不可删（兜底用）。 */}
+            <fieldset disabled={savingEnv || envPending != null || envRenameOpen} className="min-w-0" data-testid="env-cards">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-xs font-semibold text-muted-foreground">环境</span>
+                {envNewOpen ? (
+                  <div className="flex items-center gap-1">
                     <Input
-                      id="api-sign-secret"
-                      type={secretShown ? 'text' : 'password'}
-                      className="font-mono text-sm"
-                      value={signForm.appSecret}
-                      onChange={(e) => { ++secretSeq.current; setSecretLoading(false); setSecretEdited(true); setSignForm((f) => ({ ...f, appSecret: e.target.value })) }}
-                      placeholder={sign?.secretSaved ? '已保存 · 留空表示不修改' : '只用来算签名，不回显'}
+                      autoFocus
+                      className="h-6 w-32 text-xs"
+                      placeholder="环境名"
+                      value={envDraft}
+                      onChange={(e) => setEnvDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void createEnv()
+                      }}
+                      data-testid="env-new-input"
                     />
-                    {/* 需求 #39：默认遮住，点「显示」才向后端要一次明文；再点收起、关弹窗也复位。
-                        title 里写明代价 —— 处于显示状态时截图 / 录屏 / 共享屏幕都会漏出去。 */}
+                    <Button size="sm" className="h-6 px-2 text-xs" onClick={() => void createEnv()}>
+                      确定
+                    </Button>
                     <Button
-                      type="button"
-                      size="icon"
-                      variant="outline"
-                      className="h-9 w-9 shrink-0"
-                      disabled={secretLoading}
-                      title={
-                        secretShown
-                          ? '收起（明文立刻从界面上清掉）'
-                          : '显示已保存的密钥明文 —— 显示状态下截图、录屏、共享屏幕都会漏出去'
-                      }
-                      onClick={() => void toggleSecret()}
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-xs"
+                      onClick={() => setEnvNewOpen(false)}
                     >
-                      {secretLoading ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : secretShown ? (
-                        <EyeOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" />
-                      )}
+                      取消
                     </Button>
                   </div>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="api-sign-nonce">随机串（nonce）</Label>
-                  <Input
-                    id="api-sign-nonce"
-                    className="font-mono text-sm"
-                    value={signForm.nonce}
-                    onChange={(e) => setSignForm((f) => ({ ...f, nonce: e.target.value }))}
-                    placeholder="留空则每次现生成"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="api-sign-mgid">mg_id</Label>
-                  <Input
-                    id="api-sign-mgid"
-                    className="font-mono text-sm"
-                    value={signForm.mgId}
-                    onChange={(e) => setSignForm((f) => ({ ...f, mgId: e.target.value }))}
-                    placeholder="请求体里那个占位符的值"
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-md border px-2.5 py-2 text-xs text-muted-foreground">
-                内置变量清单在「变量」分段里 —— 它和自定义变量本来就是同一层的东西（都是在框里写{' '}
-                <span className="font-mono text-foreground">{'{{名字}}'}</span>），
-                区别只是一个自己填、一个平台算。这里只提醒最容易接错的一条：{' '}
-                <span className="font-mono text-foreground">{'{{sign}}'}</span>{' '}
-                只在地址与请求头里替换，写进请求体不会被替换。
-              </div>
-
-              {signForm.enabled &&
-                !(signForm.appId.trim() && (signForm.appSecret.trim() || sign?.secretSaved)) && (
-                  <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
-                    还缺 app_id 或密钥，这样存下来执行会直接报错。
+                ) : (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 text-xs"
+                      onClick={openEnvRename}
+                      disabled={!envs?.some(e => e.id === activeEnv)}
+                      data-testid="env-rename"
+                      title="重命名当前选中的环境"
+                    >
+                      <Pencil className="mr-0.5 h-3 w-3" />
+                      重命名
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 text-xs"
+                      onClick={() => {
+                        setEnvNewOpen(true)
+                        setEnvDraft('')
+                      }}
+                    >
+                      <Plus className="mr-0.5 h-3 w-3" />
+                      新建
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 text-xs"
+                      onClick={() => void duplicateEnv()}
+                      title="复制当前环境（变量与签名一起复制）"
+                    >
+                      <Copy className="mr-0.5 h-3 w-3" />
+                      复制
+                    </Button>
                   </div>
                 )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(envs ?? []).map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    onClick={() => changeEnv(e.id)}
+                    data-testid={`env-card-${e.id}`}
+                    className={cn(
+                      'group/env flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors',
+                      activeEnv === e.id
+                        ? 'border-primary/40 bg-primary/5 font-medium text-foreground'
+                        : 'text-muted-foreground hover:border-muted-foreground/40',
+                    )}
+                  >
+                    <span>{e.name}</span>
+                    {e.isDefault && <span className="rounded bg-muted px-1 text-xs">默认</span>}
+                    {!e.isDefault && (
+                      <span
+                        className="flex items-center opacity-0 transition-opacity group-hover/env:opacity-100"
+                        onClick={(ev) => {
+                          ev.stopPropagation()
+                          void removeEnv(e.id, e.name)
+                        }}
+                        title="删除环境（变量与签名一并删；引用它的分组回到默认环境）"
+                      >
+                        <Trash2 className="h-3 w-3 text-muted-foreground hover:text-red-500" />
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
 
-              <p className="text-xs text-muted-foreground">
-                只存本机，不进版本库。密钥默认遮住；点「显示」会向本机后端要一次明文，
-                收起或关掉弹窗立刻清掉 —— <span className="font-medium">处于显示状态时别截图或共享屏幕</span>。
-              </p>
+            {envRenameOpen && <div className="space-y-2 rounded-md border p-3" data-testid="env-rename-editor">
+              <Label htmlFor="env-rename-name">当前环境名称</Label>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input id="env-rename-name" autoFocus maxLength={60} value={envNameDraft}
+                  className="h-8 min-w-0 flex-1 text-sm" disabled={renamingEnv}
+                  onChange={event => { setEnvNameDraft(event.target.value); setEnvRenameError('') }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                      event.preventDefault()
+                      void renameEnvironment()
+                    }
+                  }}
+                  data-testid="env-rename-input" />
+                <Button size="sm" onClick={() => void renameEnvironment()}
+                  disabled={renamingEnv || !envNameDraft.trim()} data-testid="env-rename-save">
+                  {renamingEnv ? '保存中…' : '保存名称'}
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => setEnvRenameOpen(false)}
+                  disabled={renamingEnv} data-testid="env-rename-cancel">取消改名</Button>
+              </div>
+              {envRenameError && <p role="alert" className="text-xs text-red-500" data-testid="env-rename-error">{envRenameError}</p>}
+            </div>}
+
+            {/* 两块用分段切换而不是上下堆着：各自都是一整张表单，堆起来弹窗要高到滚半天 */}
+            <div role="status" aria-live="polite" className="min-h-4 shrink-0 text-xs leading-4 text-muted-foreground">
+              {envReady ? '' : envLoading ? '正在加载当前环境…' : '环境未加载，请重新打开后重试'}
             </div>
-          )}
+            <fieldset data-env-read-lock disabled={!envReady || savingEnv || envPending != null || envRenameOpen} className="min-w-0 space-y-4">
+              {envs?.find(environment => environment.id === activeEnv) && <EnvironmentStrict environment={envs.find(environment => environment.id === activeEnv)!} disabled={!envReady || savingEnv || envPending != null || envRenameOpen} onSaved={() => void loadEnvs()} />}
+              <div className="flex gap-0.5 rounded-md border p-0.5">
+                {(
+                  [
+                    ['vars', '变量'],
+                    ['sign', '签名'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    data-liquid-option="environment-tab"
+                    aria-pressed={envTab === k}
+                    onClick={() => setEnvTab(k)}
+                    className={cn(
+                      'flex-1 rounded px-2 py-1 text-sm',
+                      envTab === k
+                        ? 'bg-muted font-medium text-foreground'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <SecretManager envId={activeEnv} />
+              <p className="text-xs text-muted-foreground">敏感标记用于遮罩。加密存储使用 secret:// 引用。</p>
+              <VarTable
+                title="环境基址"
+                hint="仅用于地址，如 {{base}}/api/order"
+                rows={varForm.base}
+                onAdd={() => addVar('base')}
+                onChange={(i, patch) => setVar('base', i, patch)}
+                onRemove={(i) => removeVar('base', i)}
+              />
+
+              {envTab === 'vars' ? (
+                <div className="space-y-4">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <VarTable
+                      title="地址与请求头变量"
+                      hint="写法 {{名称}}。地址中同名基址优先。"
+                      rows={varForm.header}
+                      onAdd={() => addVar('header')}
+                      onChange={(i, patch) => setVar('header', i, patch)}
+                      onRemove={(i) => removeVar('header', i)}
+                    />
+                    <VarTable
+                      title="请求体变量"
+                      hint="写法 {{名称}}。仅作用于请求体。"
+                      rows={varForm.body}
+                      onAdd={() => addVar('body')}
+                      onChange={(i, patch) => setVar('body', i, patch)}
+                      onRemove={(i) => removeVar('body', i)}
+                    />
+                  </div>
+                  {/* 需求 #40：内置变量清单，和自定义变量放在同一个视图里 */}
+                  <BuiltinVarsPanel />
+                  <VariableHelp vars={varForm} systemVariables={systemVars} />
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={signForm.enabled}
+                      onCheckedChange={(v) => setSignForm((f) => ({ ...f, enabled: v === true }))}
+                    />
+                    发送前自动签名
+                  </label>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="api-sign-appid">应用 id（app_id）</Label>
+                      <Input
+                        id="api-sign-appid"
+                        className="font-mono text-sm"
+                        value={signForm.appId}
+                        onChange={(e) => setSignForm((f) => ({ ...f, appId: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="api-sign-secret">应用密钥（app_secret）</Label>
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          id="api-sign-secret"
+                          type={secretShown ? 'text' : 'password'}
+                          className="font-mono text-sm"
+                          value={signForm.appSecret}
+                          onChange={(e) => { ++secretSeq.current; setSecretLoading(false); setSecretEdited(true); setSignForm((f) => ({ ...f, appSecret: e.target.value })) }}
+                          placeholder={sign?.secretSaved ? '已保存 · 留空表示不修改' : '应用密钥'}
+                        />
+                        {/* 需求 #39：默认遮住，点「显示」才向后端要一次明文；再点收起、关弹窗也复位。
+                            title 里写明代价 —— 处于显示状态时截图 / 录屏 / 共享屏幕都会漏出去。 */}
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="outline"
+                          className="h-9 w-9 shrink-0"
+                          disabled={secretLoading}
+                          title={
+                            secretShown
+                              ? '隐藏密钥'
+                              : '显示密钥明文（截图及录屏可见）'
+                          }
+                          onClick={() => void toggleSecret()}
+                        >
+                          {secretLoading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : secretShown ? (
+                            <EyeOff className="h-3.5 w-3.5" />
+                          ) : (
+                            <Eye className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="api-sign-nonce">随机串（nonce）</Label>
+                      <Input
+                        id="api-sign-nonce"
+                        className="font-mono text-sm"
+                        value={signForm.nonce}
+                        onChange={(e) => setSignForm((f) => ({ ...f, nonce: e.target.value }))}
+                        placeholder="留空时自动生成"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="api-sign-mgid">mg_id</Label>
+                      <Input
+                        id="api-sign-mgid"
+                        className="font-mono text-sm"
+                        value={signForm.mgId}
+                        onChange={(e) => setSignForm((f) => ({ ...f, mgId: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+
+
+                  {signForm.enabled &&
+                    !(signForm.appId.trim() && (signForm.appSecret.trim() || sign?.secretSaved)) && (
+                      <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
+                        签名缺少 app_id 或密钥，当前无法执行。
+                      </div>
+                    )}
+
+                </div>
+              )}
+            </fieldset>
           </div>
 
-          </fieldset>
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button variant="outline" disabled={savingEnv || envPending != null || envRenameOpen} onClick={() => changeEnv(null)}>
               取消
             </Button>

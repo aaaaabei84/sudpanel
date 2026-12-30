@@ -11,9 +11,9 @@ export interface EnvironmentDetail extends PerformanceEnvironment {
   sign:{ enabled:boolean; appId:string|null; nonce:string|null; mgId:string|null; hasSecret:boolean; appSecret?:string|null }
 }
 export interface InterfaceSelection {
-  groupId:number|null; envId:number|null; caseBatch:number|null; caseStart:number|null; caseEnd:number|null; caseClear:number|null; caseRunaway?:number|null
+  groupId:number|null; envId:number|null; caseBatch:number|null; caseStart:number|null; caseEnd:number|null; caseClear:number|null; caseRunaway?:number|null; caseLeave?:number|null; caseReady?:number|null; caseCancelReady?:number|null
 }
-export type GroupBinding = Pick<InterfaceSelection,'caseBatch'|'caseStart'|'caseEnd'|'caseClear'|'caseRunaway'>
+export type GroupBinding = Pick<InterfaceSelection,'caseBatch'|'caseStart'|'caseEnd'|'caseClear'|'caseRunaway'|'caseLeave'|'caseReady'|'caseCancelReady'>
 export interface InterfaceState {
   groups:InterfaceGroup[]; envGroups:EnvironmentGroup[]; environments:PerformanceEnvironment[]
   cases:ApiCase[]; selection:InterfaceSelection
@@ -22,7 +22,7 @@ export type CaseDraft = Omit<ApiCase,'id'> & { id?:number|null }
 export const interfaceRoles = [
   ['caseBatch','批量加入玩家'], ['caseStart','开局'], ['caseEnd','结束游戏'], ['caseClear','清理房间'],
 ] as const
-export type InterfaceRole = typeof interfaceRoles[number][0] | 'caseRunaway'
+export type InterfaceRole = typeof interfaceRoles[number][0] | 'caseRunaway' | 'caseLeave' | 'caseReady' | 'caseCancelReady'
 const json=(method:string,body:unknown)=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
 export function createInterfaceApi(base:string) {
   return {

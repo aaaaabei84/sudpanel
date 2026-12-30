@@ -34,6 +34,10 @@ public class VisibilityController {
         return service.delete(id,input.expectedRevision());
     }
     @PostMapping("/runs") public JsonNode start(@RequestBody VisibilityService.Start input,HttpServletRequest r){local(r);return service.start(input);}
+    public record Resume(long expectedRevision,boolean confirmed,String deviceSerial) {}
+    @PostMapping("/runs/{id}/resume") public JsonNode resume(@PathVariable String id,@RequestBody Resume input,HttpServletRequest r){
+        local(r);return service.resume(id,input.expectedRevision(),input.confirmed(),input.deviceSerial());
+    }
     @PostMapping("/runs/{id}/stop") public JsonNode stop(@PathVariable String id,HttpServletRequest r){local(r);return service.stop(id);}
     @PostMapping("/runs/{id}/restore") public JsonNode restore(@PathVariable String id,HttpServletRequest r){local(r);return service.restore(id);}
     @PutMapping("/runs/{id}/review") public JsonNode review(@PathVariable String id,@RequestBody VisibilityService.Review input,HttpServletRequest r){local(r);return service.review(id,input);}

@@ -318,7 +318,7 @@ console.log('\n=== 下拉浮层的可用高度（需求 #67）===')
   check('重叠：旧尾与新头能算出重叠行数（窗口滑出的判据）', t1 === 2, String(t1))
 
   const t2 = tailHeadOverlap(prev.lines, [line(9), line(10)])
-  check('零重叠：新段与旧缓冲无交集 → 判设备真被清空', t2 === 0, String(t2))
+  check('新窗口与旧尾无重叠，连续性未知', t2 === 0, String(t2))
 
   const merged = mergeBuffer(prev, [line(4), line(5), line(6), line(7)], true, 0)
   check('★ reset 但有重叠：追加而不是整段替换（这就是「几千行掉回两千行」的修复）',
@@ -326,9 +326,11 @@ console.log('\n=== 下拉浮层的可用高度（需求 #67）===')
   check('重叠合并后 total 继续累加（绝对序号不能断，否则 key 稳定性失效）',
     merged.total === 7, String(merged.total))
 
-  const cleared = mergeBuffer(prev, [line(9), line(10)], true, 0)
-  check('reset 且零重叠：仍然整段替换（设备缓冲真被清空时不能把旧日志混进来）',
-    cleared.lines.length === 2 && cleared.total === 2, `${cleared.lines.length} 行`)
+  const resumed = mergeBuffer(prev, [line(9), line(10)], true, 0)
+  check('同设备失锚保留已有记录，再接收新窗口',
+    resumed.total === 7 && resumed.lines[0] === line(1) && resumed.lines[6] === line(10))
+  check('重复行取最长连续重叠，再推同一窗口不改变缓冲',
+    tailHeadOverlap(['a','a','a'], ['a','a','a','b']) === 3 && mergeBuffer(prev, prev.lines, true, 0) === prev)
 
   const appended = mergeBuffer(prev, [line(6)], false, 0)
   check('非 reset：直接追加', appended.lines.length === 6 && appended.total === 6, String(appended.total))

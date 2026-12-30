@@ -1,138 +1,52 @@
-/**
- * 上报查询的本地行缓冲与渲染窗口（2026-10-06，需求 #63）。
- *
- * <h2>为什么需要一个「带总行数」的缓冲</h2>
- * 缓冲有上限（{@link LogBuffer} 的 `lines`），超出后从**头部丢**。但渲染窗口只渲染尾部，
- * 而 React 认行靠 `key` —— 一旦从头部丢了行，所有行的相对下标都会变，
- * 于是「窗口往后滑 3 行」在 React 眼里成了「1200 行的 key 全变了」，
- * 每行的记忆化全部失效、DOM 大规模重建：性能改造就此白做，而且不会报错、只是卡。
- *
- * <p>修法是给每一行一个**绝对序号**：`total` 记下这段流一共来过多少行，
- * `total - lines.length` 就是 `lines[0]` 的绝对序号，头部丢多少都不影响它的含义。
- *
- * <h2>为什么抽成纯函数</h2>
- * 本机没有设备，「日志超过 1200 行」这件事在界面上造不出来（界面上只能往 DOM 里塞元素，
- * 那条路径绕不开 React 的渲染）。把这段模型抽出来，才能用断言脚本把它压住：
- * 丢头之后绝对序号是否还连续、复位时是否真的整段替换、窗口是不是只留尾部。
- * 不抽出来的话，这整块在交付前就是**没人验过**的。
- */
-
-/** 本地缓冲：`lines` 是当前还留着的行，`total` 是这段流**一共来过多少行**（含已被丢掉的）。 */
+/** 上报查询在同一采集设备内保留历史。total 是本地已接收的行数，含容量淘汰的旧行。 */
 export interface LogBuffer {
   total: number
   lines: string[]
 }
 
-/** 空缓冲。写成模块级常量是为了让「清空」对应的引用稳定，便于判断与测试。 */
 export const EMPTY_LOG_BUFFER: LogBuffer = { total: 0, lines: [] }
 
-/** 已经从头部丢掉多少行。也就是 `lines[0]` 的绝对序号。 */
 export function droppedCount(buf: LogBuffer): number {
-  const dropped = buf.total - buf.lines.length
-  return dropped > 0 ? dropped : 0
+  return Math.max(0, buf.total - buf.lines.length)
 }
 
-/**
- * 这一轮响应该不该动本地缓冲（2026-10-06，需求 #64）。
- *
- * <p><b>一行都没拿到时不许动</b>。这看着像句废话，但它正是用户报的
- * 「上报缓存隔几秒被自动清掉」的病根：原来的写法是
- * 「一行都没有 **且** reset → 把本地清空」，本意是照顾「设备缓冲被清过了」，
- * 但这个信号同时覆盖了**取文失败**（更常见得多），于是每次取文失败都会把手里的日志全丢掉。
- *
- * <p>同理也**不能**在这个时候走替换：替换的语义是「拿我这份覆盖你的」，
- * 而手里那份是空的。
- *
- * <p>设备缓冲真被清空时不需要特别处理：下一轮拿到非空内容、锚点找不到，自然走替换那条路；
- * 使用者手动清设备缓冲时另有显式清本地的动作。抽成函数是为了让这条规则有地方被断言钉住 ——
- * 它被删掉一次了，不能再有第二次。
- */
 export function shouldTouchBuffer(incomingLineCount: number): boolean {
   return incomingLineCount > 0
 }
 
-/** 缓冲里第 `linesIndex` 行的绝对序号。 */
 export function absIndexOf(buf: LogBuffer, linesIndex: number): number {
   return droppedCount(buf) + linesIndex
 }
 
-/**
- * 把新到的一批行并进缓冲。
- *
- * @param prev     原缓冲
- * @param incoming 新到的行（按时间先后）
- * @param reset    是否为「锚点失效后的整段重推」。**true 时整段替换**，不是追加 ——
- *                 追加会让界面内容与设备实际内容错位，而且错得很隐蔽。
- * @param maxLines 本地最多留多少行，超出从头丢
- */
-export function mergeBuffer(
-  prev: LogBuffer,
-  incoming: string[],
-  reset: boolean,
-  maxLines: number,
-): LogBuffer {
-  /*
-   * reset 有**两种**成因，旧实现把它们当成一种处理（一律整段替换）：
-   *
-   *   ① 设备缓冲真的被清空 —— 新段与旧缓冲没有任何重叠；
-   *   ② 增量窗口把上一轮的锚点挤出去了 —— 新段与旧缓冲**有重叠**（窗口滑动）。
-   *
-   * ② 在老实现里的表现就是使用者报的「攒到几千行突然跳回两千行」：整段替换等于把
-   * 之前攒下的历史全丢掉。②的发生频率远高于①（尤其日志产生快、上一轮又慢），
-   * 所以这里按重叠拼接：只把新段里**真正新增**的那部分追加到旧缓冲后面。
-   */
+/** reset 表示设备重新发送了读取窗口。失去重叠并不能证明已经采集的历史失效。 */
+export function mergeBuffer(prev: LogBuffer, incoming: string[], reset: boolean, maxLines: number): LogBuffer {
   const overlap = reset ? tailHeadOverlap(prev.lines, incoming) : 0
-  const appended = overlap > 0 ? incoming.slice(overlap) : incoming
-  const replace = reset && overlap === 0
-  const merged = replace ? incoming : [...prev.lines, ...appended]
-  // total 只在**真替换**时复位：那时这段流就是「以这批行为开头」的另一段，
-  // 继续累加会让绝对序号与内容对不上（key 稳定性的根据就没了）。
-  const total = replace ? incoming.length : prev.total + appended.length
-  const lines =
-    maxLines > 0 && merged.length > maxLines ? merged.slice(merged.length - maxLines) : merged
-  return { total, lines }
+  const count = incoming.length - overlap
+  if (count === 0) return prev
+
+  const total = prev.total + count
+  if (maxLines > 0 && count >= maxLines) return { total, lines: incoming.slice(-maxLines) }
+  const drop = maxLines > 0 ? Math.max(0, prev.lines.length + count - maxLines) : 0
+  const retained = drop ? prev.lines.slice(drop) : prev.lines
+  return { total, lines: retained.concat(overlap ? incoming.slice(overlap) : incoming) }
 }
 
-/**
- * 求「旧缓冲的尾部」与「新段的首部」的最长重叠长度（按行相等比较）。
- *
- * <p>用途见 {@link mergeBuffer}：reset 时靠它区分「窗口滑出」与「设备真清空」。
- *
- * <p>实现从旧缓冲**末尾往前**找第一处与新段首行相等的位置，再逐行核对 ——
- * 日志行基本唯一，第一处命中就是真重叠；最坏情况（整段都是重复行）退化为线性扫描，
- * 由 `maxScan` 兜住（默认 2 万行，与缓冲窗口同量级）。
- *
- * @param prev     旧缓冲
- * @param incoming 新段
- * @param maxScan  最多往前找多少行
- * @returns 重叠行数；无重叠返回 0
- */
+/** 以 KMP 前缀表在线性时间求最长连续尾首重叠。同一窗口重推不重复计数，重复行保留其顺序。 */
 export function tailHeadOverlap(prev: string[], incoming: string[], maxScan = 20000): number {
-  if (prev.length === 0 || incoming.length === 0) {
-    return 0
+  const limit = Math.min(prev.length, incoming.length, maxScan)
+  if (limit <= 0) return 0
+  const prefix = new Int32Array(limit)
+  for (let i = 1, matched = 0; i < limit; i++) {
+    while (matched > 0 && incoming[i] !== incoming[matched]) matched = prefix[matched - 1]
+    if (incoming[i] === incoming[matched]) matched++
+    prefix[i] = matched
   }
-  const head = incoming[0]
-  const start = Math.max(0, prev.length - Math.max(1, maxScan))
-  for (let i = prev.length - 1; i >= start; i--) {
-    if (prev[i] !== head) {
-      continue
-    }
-    const k = prev.length - i
-    if (k > incoming.length) {
-      continue
-    }
-    let same = true
-    for (let j = 1; j < k; j++) {
-      if (prev[i + j] !== incoming[j]) {
-        same = false
-        break
-      }
-    }
-    if (same) {
-      return k
-    }
+  let matched = 0
+  for (let i = prev.length - limit; i < prev.length; i++) {
+    while (matched > 0 && prev[i] !== incoming[matched]) matched = prefix[matched - 1]
+    if (prev[i] === incoming[matched]) matched++
   }
-  return 0
+  return matched
 }
 
 /**
@@ -219,21 +133,7 @@ export function windowLineOffset(buf: LogBuffer, firstShownLinesIndex: number): 
   return absIndexOf(buf, firstShownLinesIndex)
 }
 
-/**
- * 设备选择变化时，要不要清掉本地日志缓冲（2026-10-19，修「莫名其妙自动清空」）。
- *
- * <h2>为什么不能「一变就清」</h2>
- * 设备列表是轮询来的，刷新失败时会**按设计**把选中设备清掉（`serial → undefined`）——
- * 于是 adb 一忙、手机一抖，`serial` 就从 `X` 变成空再变回 `X`。
- * 旧实现把这种抖动也当成「换设备」，把本地攒下的几千行一起清掉，
- * 使用者看到的就是「莫名其妙自动清空」。
- *
- * <p>只有**在两台真实设备之间切换**时才清：本地缓冲属于那台设备，换机不混日志；
- * 中途短暂丢失设备不算换机，缓冲保留（重新连上还能接着看）。
- *
- * @param prev 上一次的非空设备序列号（从未选过设备时为 null）
- * @param next 本次的设备序列号（可能为空 = 设备暂时不可见）
- */
+/** 在明确开始采集新设备时切换缓冲。设备列表刷新和同机重连不改变缓冲归属。 */
 export function shouldClearBufferOnDeviceChange(
   prev: string | null,
   next: string | null | undefined,

@@ -37,7 +37,10 @@ export interface VisibilityEvidence {
   extraScreenshots?: string[]
 }
 export interface VisibilityCaseResult extends VisibilityCase {
-  status: 'PENDING' | 'COLLECTING' | 'CAPTURED' | 'FAILED'
+  gameId?: number
+  gameName?: string
+  caseId?: string
+  status: 'PENDING' | 'COLLECTING' | 'PARTIAL' | 'CAPTURED' | 'FAILED' | 'STOPPED'
   error: string
   baseline: VisibilityEvidence | null
   hidden: VisibilityEvidence | null
@@ -45,8 +48,14 @@ export interface VisibilityCaseResult extends VisibilityCase {
   note: string
 }
 export interface VisibilityRun {
+  resumeEligible?: boolean
+  resumeDeviceSerial?: string
+  attempt?: number
+  attemptStartedAt?: string
+  previousAttempts?: {attempt:number;status:VisibilityRun['status'];startedAt:string;endedAt:string|null;notice?:string;failedResults?:{id:string;status:string;error?:string}[]}[]
+  games?: {id:number; name:string}[]
   sceneCleanup?:string
-  sceneApiSteps?:{time:string;phase:string;name:string;httpStatus:number|null;code:string|null;verdict:string;elapsedMs?:number|null;timeoutMs?:number;reason?:string|null;error?:string|null;attempt?:number;retryPlanned?:boolean}[]
+  sceneApiSteps?:{time:string;gameId?:number;gameName?:string;phase:string;name:string;httpStatus:number|null;code:string|null;verdict:string;elapsedMs?:number|null;timeoutMs?:number;reason?:string|null;error?:string|null;attempt?:number;retryPlanned?:boolean}[]
   id: string
   revision: number
   status: 'RUNNING' | 'STOPPING' | 'COMPLETED' | 'FAILED' | 'STOPPED' | 'INTERRUPTED' | 'RESTORE_FAILED'
@@ -78,7 +87,9 @@ export const visibilityApi = {
   remove: (id: string, expectedRevision: number) => req<{deleted:boolean;cleanupPending:boolean}>(runPath(id), json('DELETE', { expectedRevision, confirmed: true })),
   saveGame:(id:number,value:VisibilityGameSettings)=>req<{ok:boolean}>(base+'/games/'+id,json('PUT',value)),
   roomChecked:(id:string,revision:number)=>req<VisibilityRun>(base+'/runs/'+id+'/room-checked',json('POST',{revision,confirmed:true})),
-  start: (deviceSerial:string,caseIds:string[],gameId?:number|null,setup?:SceneSetup|null) => req<VisibilityRun>(base+'/runs', json('POST', {deviceSerial,caseIds,gameId,setup})),
+  start: (deviceSerial:string,caseIds:string[],gameIds:number[],setup?:SceneSetup|null) => req<VisibilityRun>(base+'/runs', json('POST', {deviceSerial,caseIds,gameIds,setup})),
+  resume: (id: string, expectedRevision: number, deviceSerial: string) =>
+    req<VisibilityRun>(runPath(id) + '/resume', json('POST', {expectedRevision, confirmed: true, deviceSerial})),
   stop: (id: string) => req<VisibilityRun>(`${runPath(id)}/stop`, json('POST', {})),
   restore: (id: string) => req<VisibilityRun>(`${runPath(id)}/restore`, json('POST', {})),
   review: (id: string, caseId: string, verdict: VisibilityVerdict, note: string, expectedRevision: number) =>

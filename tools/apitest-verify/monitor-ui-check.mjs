@@ -214,7 +214,7 @@ try {
   await wait(`!(${disabled('start')})`)
   await check('停止后保留最后曲线，明确已停止，可再次开始', `${stateText}?.includes('停止')&&${countIs(5)}&&!!${curve('cpu')}&&!(${disabled('device')})&&!(${disabled('package')})`)
   await clickControl('pause')
-  await check('后台已停止时暂停画面不会误报仍在继续采样', `${stateText}?.includes('已停止')&&document.querySelector(${JSON.stringify(panel)}).textContent.includes('不会改变后台监测的启停状态')&&!document.querySelector(${JSON.stringify(panel)}).textContent.includes('后台采样继续')`)
+  await check('后台已停止时暂停画面不会误报仍在继续采样', `${stateText}?.includes('已停止')&&document.querySelector(${JSON.stringify(panel)}).textContent.includes('后台监测状态保持不变')&&!document.querySelector(${JSON.stringify(panel)}).textContent.includes('后台采样继续')`)
   await clickControl('pause')
 
   await shot('monitor-desktop')

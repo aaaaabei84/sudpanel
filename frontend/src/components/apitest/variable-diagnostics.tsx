@@ -15,7 +15,6 @@ export function VariableDiagnostics({ issues, diagnostics, className = '' }: {
   const copy = (name: string) => void navigator.clipboard.writeText('{{' + name + '}}').then(() => toast.success('已复制候选占位符')).catch(() => toast.error('复制失败'))
   return <details open={missing.length > 0} className={`rounded border bg-muted/20 p-3 text-xs ${className}`}>
     <summary className="cursor-pointer font-medium">变量检查 · {missing.length ? `${missing.length} 处未解析` : `${values.length} 处已定位`}</summary>
-    <p className="mt-2 text-muted-foreground">仅列名称与来源。位置对应原始输入；复制候选后请在原字段修改并重新预览。</p>
     <div className="mt-2 max-h-64 space-y-2 overflow-auto">
       {values.map((issue, index) => <div key={`${issue.location}-${issue.offset}-${index}`} className="rounded border bg-background p-2" data-testid="variable-diagnostic">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

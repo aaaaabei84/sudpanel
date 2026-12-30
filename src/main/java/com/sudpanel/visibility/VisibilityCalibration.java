@@ -31,16 +31,30 @@ public class VisibilityCalibration {
         if(names.size()!=1)throw new IllegalArgumentException("游戏已删除");return names.getFirst();
     }
     private Path target(long id){return base.resolveSibling("ui-visibility-"+id+".json");}
-    private void safe(Path p){if(Files.isSymbolicLink(p)||Files.isSymbolicLink(p.getParent()))throw new IllegalStateException("标定配置路径异常");}
-    private VisibilityDevice.Profile read(Path p){
-        safe(p);try{var profile=json.readValue(Files.readString(p),VisibilityDevice.Profile.class);
+    private static void safe(Path p){if(Files.isSymbolicLink(p)||Files.isSymbolicLink(p.getParent()))throw new IllegalStateException("标定配置路径异常");}
+    private static VisibilityDevice.Profile read(ObjectMapper mapper, Path p){
+        safe(p);try{var profile=mapper.readValue(Files.readString(p),VisibilityDevice.Profile.class);
             if(profile.points()==null||!profile.points().keySet().containsAll(List.of("exit","debug")))throw new IllegalStateException("宿主退出或调试入口尚未标定");
             return profile;
         }catch(java.io.IOException e){throw new IllegalStateException("基础布局未标定或配置损坏，不能猜测坐标",e);}
     }
     private VisibilityDevice.Profile basis(long id,String name){
-        if(Files.exists(target(id),LinkOption.NOFOLLOW_LINKS)){var p=read(target(id));if(!name.equals(p.entryText()))throw new IllegalStateException("游戏名称已变化，请核对原标定");return p;}
-        var p=read(base);if(name.equals(p.entryText()))return p;
+        return profileForRun(json, base, read(json, base), id, name);
+    }
+
+    static VisibilityDevice.Profile profileForRun(ObjectMapper mapper, Path baseFile, VisibilityDevice.Profile p,
+                                                   long id, String name) {
+        Path gameFile = baseFile.resolveSibling("ui-visibility-" + id + ".json");
+        safe(gameFile);
+        if (Files.exists(gameFile, LinkOption.NOFOLLOW_LINKS)) {
+            var saved = read(mapper, gameFile);
+            if (!name.equals(saved.entryText())) throw new IllegalStateException(name + " 的标定入口与游戏名称不符");
+            if (!Objects.equals(p.deviceSerial(), saved.deviceSerial()) || !Objects.equals(p.packageName(), saved.packageName())
+                    || p.width() != saved.width() || p.height() != saved.height())
+                throw new IllegalStateException(name + " 的游戏标定与当前宿主或设备不一致");
+            return saved;
+        }
+        if (name.equals(p.entryText())) return p;
         // 共用的是宿主操作栏；新游戏绝不继承另一个游戏画布的加入、设置等位置。
         return new VisibilityDevice.Profile(name,name,p.packageName(),p.deviceSerial(),p.width(),p.height(),
                 Map.of("exit",p.points().get("exit"),"debug",p.points().get("debug")),p.debugRgb(),p.debugTolerance(),p.calibrationLayout(),p.nativeControls());

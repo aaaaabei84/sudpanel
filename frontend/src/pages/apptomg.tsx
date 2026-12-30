@@ -260,11 +260,11 @@ export function ApptomgPage() {
 
   const start = async () => {
     if (!device) {
-      toast.error('请先选择在线设备')
+      toast.error('未选择在线设备')
       return
     }
     if (queue.length === 0) {
-      toast.error('请至少添加一个测试点')
+      toast.error('执行队列至少需要一个测试点')
       return
     }
     const version = ++pollVersion.current
@@ -350,7 +350,7 @@ export function ApptomgPage() {
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-3">
           <CardTitle className="text-base">按钮坐标</CardTitle>
           <span className="text-xs text-muted-foreground">
-            复用「性能测试」里已标定的坐标，同一批按钮不必两处各标一份
+            坐标来源：性能测试
           </span>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -376,7 +376,7 @@ export function ApptomgPage() {
             </Select>
             {coordGroups.length === 0 && (
               <span className="text-xs text-muted-foreground">
-                还没有坐标分组，可到「性能测试」页新建并标定
+                性能测试中暂无坐标分组
               </span>
             )}
           </div>
@@ -422,15 +422,13 @@ export function ApptomgPage() {
               )}
               {coordMatched.length === 0 && (
                 <div className="text-destructive">
-                  该分组没有覆盖当前队列里任何按钮，本次全部走控件树定位。
-                  对局内的按钮（结束游戏、退出房间）无法 dump，请换一个已标定的分组，
-                  或先到「性能测试」页把这些按钮标定好。
+                  当前分组未覆盖队列按钮。对局内的结束游戏和退出房间需要标定坐标。
                 </div>
               )}
             </div>
           ) : (
             <div className="text-xs text-muted-foreground">
-              未使用分组：全部按钮走控件树（uiautomator dump）定位。对局内的按钮无法 dump，会定位失败。
+              未选分组，使用控件树定位。对局内按钮需要标定坐标。
             </div>
           )}
         </CardContent>
@@ -502,7 +500,7 @@ export function ApptomgPage() {
       {queue.length > 0 && (
         <div className="rounded-xl border border-border/80 bg-card shadow-sm">
           <div className="flex items-center justify-between border-b border-border/60 px-3.5 py-2 text-xs font-medium text-muted-foreground">
-            <span>执行队列（按顺序执行，可重复添加 / 调整顺序）</span>
+            <span>执行队列</span>
             <span className="font-mono text-xs">{queue.length} 项</span>
           </div>
           <ul className="max-h-64 divide-y divide-border/50 overflow-auto">

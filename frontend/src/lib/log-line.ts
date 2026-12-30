@@ -61,12 +61,15 @@ export function makeLogFilter(
 ): (raw: string) => boolean {
   const kw = keyword.trim()
   const set = new Set(levels)
+  if (set.size === 0 || LOG_LEVELS.every(level => set.has(level))) {
+    return kw ? raw => raw.includes(kw) : () => true
+  }
   return (raw: string) => {
     if (kw !== '' && !raw.includes(kw)) {
       return false
     }
     const lv = levelOf(raw)
-    if (lv === null || set.size === 0) {
+    if (lv === null) {
       return true
     }
     return set.has(lv)

@@ -2,10 +2,10 @@ import { KeywordTable } from '@/components/logcat/keyword-table'
 import { useLogFilter } from '@/hooks/use-log-filter'
 import type { AdvancedLogFilter } from '@/lib/advanced-log-filter'
 import { logExportText, downloadLogExport, downloadLogMetadata } from '@/lib/log-export'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type WheelEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type TouchEvent, type WheelEvent } from 'react'
 import { Check, ChevronDown, ChevronUp, Eraser, Pause, Play, RefreshCw, X } from 'lucide-react'
 import { toast } from 'sonner'
-import type { LogcatKeyword } from '@/types'
+import type { LogcatCursor, LogcatKeyword } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -17,22 +17,13 @@ import {
   browseStart,
   lineWindowStart,
   mergeBuffer, shouldClearBufferOnDeviceChange,
-  shouldTouchBuffer,
   windowLineOffset,
   type LogBuffer,
 } from '@/lib/log-buffer'
 import { REENGAGE_TOLERANCE_PX, isNearBottom } from '@/lib/sticky-scroll'
-import {
-  USER_SCROLL_CONFIRM_FRAMES,
-  USER_SCROLL_MIN_EPS_PX,
-  isNotScrollingUp,
-  isUserScrollUp,
-  isBaselineStale,
-  isContentShrink,
-  nextFollowTop,
-  userScrollTolerance,
-} from '@/lib/scroll-anim'
+import { nextFollowTop, USER_SCROLL_MIN_EPS_PX, isNotScrollingUp } from '@/lib/scroll-anim'
 import { api } from '@/lib/api'
+import { RequestError } from '@/lib/diagnostics'
 import { useDevices } from '@/lib/device-context'
 import { cn } from '@/lib/utils'
 import { NativeSelect } from '@/components/ui/native-select'
@@ -53,8 +44,7 @@ import { NativeSelect } from '@/components/ui/native-select'
  * <ol>
  *   <li><b>轮询不能重置用户在看的/在填的</b>：关键字、级别勾选、滚动位置都必须跨轮次保留。
  *       每一轮都把控件清零是最气人的写法。</li>
- *   <li><b>reset 必须替换而不是追加</b>：锚点失效时后端给的是整段，
- *       追加会让界面内容与设备实际内容错位，而且错得很隐蔽。</li>
+ *   <li>同设备重推时只追加新窗口与旧缓冲不重叠的部分。</li>
  *   <li><b>缓冲区要有上限</b>：不设上限的话跑一晚上会把浏览器内存吃光。超出后只留尾部。</li>
  * </ol>
  */
@@ -122,6 +112,25 @@ const BROWSE_PAGE = 3000
  */
 const DEFAULT_LEVELS = new Set<string>(LOG_LEVELS)
 
+const EMPTY_CURSOR: LogcatCursor = { anchor: null, since: null, before: [] }
+const DEVICE_TIMESTAMP = /^\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}/
+
+function nextCursor(previous: LogcatCursor, lines: string[], anchor: string | null, reset: boolean): LogcatCursor {
+  const lastLines = reset || lines.length >= 4 ? lines.slice(-4) : [...previous.before, previous.anchor, ...lines].slice(-4)
+  const before: string[] = []
+  for (let i = lastLines.length - 2; i >= 0; i--) {
+    const line = lastLines[i]
+    if (line == null || line.length > 1024) break
+    before.unshift(line)
+  }
+  let since = reset ? null : previous.since
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const stamp = DEVICE_TIMESTAMP.exec(lines[i])
+    if (stamp) { since = stamp[0]; break }
+  }
+  return { anchor, since, before }
+}
+
 import { LogcatAction } from '@/components/logcat-action'
 
 export function LogcatPage({ active = true }: { active?: boolean }) {
@@ -134,6 +143,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
   const [includeTerms, setIncludeTerms] = useState(''), [excludeTerms, setExcludeTerms] = useState('')
   const [matchMode, setMatchMode] = useState<'AND' | 'OR'>('AND')
   const [filterRegex, setFilterRegex] = useState(''), [filterTag, setFilterTag] = useState(''), [filterPid, setFilterPid] = useState('')
+  const bufferSerial = useRef<string | null>(null)
   const capture = useRef({ firstReceivedAt: null as string | null, lastReceivedAt: null as string | null, anchorResets: 0 })
   const [hint, setHint] = useState('')
   const [follow, setFollow] = useState(true)
@@ -163,159 +173,105 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
   const [keywordMode, setKeywordMode] = useState<'manage' | 'select'>('select')
 
 
-  // 锚点与「是否正在取文」放 ref：它们只服务于轮询本身，变化不该触发重渲染
-  const anchorRef = useRef<string | null>(null)
+  const cursorRef = useRef<LogcatCursor>(EMPTY_CURSOR)
+  const bufferRef = useRef<LogBuffer>(EMPTY_LOG_BUFFER)
   const busyRef = useRef(false)
-  /** 上一次轮询**完成**的时刻，用来算实测周期。 */
-  const lastPollAtRef = useRef(0)
-  // 设备在轮询过程中被换掉时，用这个标记让在途的响应作废，避免把 A 机的日志贴到 B 机名下
-  const serialRef = useRef<string | null>(null)
+  const serial = selected
+  const serialRef = useRef(serial)
   const deviceEpoch = useRef(0)
-  /** 上一次**非空**的设备号：用于区分「真换机」与「设备短暂不可见」。 */
-  const lastSerialRef = useRef<string | null>(null)
-  /** 本轮监听里「首次拿到内容时直接贴底」有没有做过（理由见 setBuf 后面的那段注释）。 */
+  const readEpoch = useRef(0)
   const jumpedRef = useRef(false)
 
-  const serial = selected
-
-  const clearBuffer = useCallback(() => {
-    anchorRef.current = null
+  const clearBuffer = useCallback((forgetCursor: boolean) => {
+    ++readEpoch.current
+    if (forgetCursor) cursorRef.current = EMPTY_CURSOR
+    bufferRef.current = EMPTY_LOG_BUFFER
     setBuf(EMPTY_LOG_BUFFER)
     capture.current = { firstReceivedAt: null, lastReceivedAt: null, anchorResets: 0 }
     visibleTopRef.current = 0
-    // 清空后把跟随打开：使用者刚把屏幕清干净，接下来要看的就是新出现的行。
-    // 若此时还停在「翻上去就停住」的状态，清空之后新日志不跟，看着像坏了。
-    setFollow(true)
-    // 也让「首次贴底」重来一次：清空之后新来的那一批同样是一段「已经发生过的历史」。
     jumpedRef.current = false
+    setFollow(true)
   }, [])
 
-  /** 取一次增量。返回 false 表示应当停止轮询（设备不在了）。 */
-  const pollOnce = useCallback(async (): Promise<boolean> => {
-    const s = serialRef.current
-    const epoch = deviceEpoch.current
-    if (!s || busyRef.current) {
-      return true
-    }
-    busyRef.current = true
-    try {
-      /*
-       * 首轮要全量 dump（设备端读环形缓冲，实测 3~4 秒）——这段时间界面什么都不会变，
-       * 看起来像卡死。先给一句「正在读取」的提示，把它变成「在等一件明确的事」。
-       * 只对首轮提示：后续增量只有几百毫秒，再闪提示反而吵。
-       */
-      if (anchorRef.current == null) {
-        setHint('正在读取设备历史日志，首次约需几秒…')
-      }
-      const r = await api.logcatTail(s, anchorRef.current)
-      // 在途期间设备被换掉：这一份结果已经不属于当前设备，直接丢掉
-      if (serialRef.current !== s || deviceEpoch.current !== epoch) {
-        return true
-      }
-      if (r.deviceOffline) {
-        setHint(r.message || '设备不在线')
-        return false
-      }
-      setHint('')
-      anchorRef.current = r.anchor
-      /*
-       * 只在**真的拿到行**时才动本地缓冲（2026-10-06，需求 #64 修复）。
-       *
-       * 这里原来还多一个分支：「reset 但一行都没有 → 把本地清空」。本意是「设备缓冲被清过了」，
-       * 但它同时也是**取文失败**的形态 —— 一次什么都没取到时，界面会把手里的内容全丢掉，
-       * 看起来就是「上报缓存隔几秒被自动清掉」。同一个信号不能同时表示「设备确实空了」
-       * 和「这次没取到」，而后者的发生频率高得多，所以按「没取到 = 什么都不变」处理。
-       *
-       * 设备缓冲真被清空时不需要这个分支：下一轮拿到非空 dump、锚点找不到，自然走 reset 替换。
-       * 使用者手动清设备缓冲时另有 {@code clearBuffer()} 显式清本地，也不依赖这里。
-       */
-      if (shouldTouchBuffer(r.lines.length)) {
-        const now = new Date().toISOString()
-        if (r.reset && capture.current.firstReceivedAt != null) capture.current.anchorResets++
-        if (!capture.current.firstReceivedAt || r.reset) capture.current.firstReceivedAt = now
-        capture.current.lastReceivedAt = now
-        setBuf((prev) => mergeBuffer(prev, r.lines, r.reset, MAX_LINES))
-      }
-      return true
-    } catch (e) {
-      if (serialRef.current !== s || deviceEpoch.current !== epoch) return true
-      setHint(e instanceof Error ? e.message : String(e))
-      return false
-    } finally {
-      busyRef.current = false
-    }
-  }, [])
+  // 断连只暂挂当前读取；自动选中了另一台设备时先停止，原设备的缓冲仍可导出。
+  useLayoutEffect(() => {
+    serialRef.current = serial
+    ++deviceEpoch.current
+    ++readEpoch.current
+    if (shouldClearBufferOnDeviceChange(bufferSerial.current, serial)) setListening(false)
+    setHint('')
+  }, [serial])
 
-  /**
-   * 轮询主循环：用 setTimeout 链而不是 setInterval ——
-   * 上一次请求还没回来时不该再发下一次（adb 调用可能超时），否则请求会堆积。
-   *
-   * <p><b>排期扣掉本次往返耗时</b>（2026-10-06，需求 #64 实测后改）：原来无条件
-   * {@code setTimeout(POLL_MS)}，于是实际周期 = 往返耗时 + POLL_MS。
-   * 真机实测一次取文约 330ms，也就是周期变成 430ms —— 白白多等 100ms。
-   * 现在按「距离目标间隔还差多少」补，设备快时能真正贴住 {@link POLL_MS}，
-   * 设备慢时就是「一来一回立刻再发」（{@code setTimeout(0)}），不会叠上无谓的等待。
-   *
-   * <p>顺带把**实测周期**记下来给界面显示：真机上取文耗时远大于 100ms，
-   * 实际刷新率是被设备限住的，界面写死「每秒 10 次」就成了假话。
-   */
   useEffect(() => {
-    if (!listening || !serial) {
-      return
-    }
+    if (!listening || !serial || bufferSerial.current !== serial) return
     let stopped = false
     let timer: number | undefined
-    // 重新开始监听时先把上一次的计时清掉，免得把「隔了很久才点第二次开始」算进周期
-    lastPollAtRef.current = 0
+    let failures = 0
+    let lastSuccess = 0
     setActualGapMs(0)
+
     const tick = async () => {
-      const startedAt = performance.now()
-      const keepGoing = await pollOnce()
-      const now = performance.now()
-      if (stopped) {
-        return
+      if (stopped) return
+      // 上一次设备或监听周期的命令仍在返回，不叠发 ADB 读取。
+      if (busyRef.current) { timer = window.setTimeout(tick, POLL_MS); return }
+      const epoch = readEpoch.current
+      const current = () => !stopped && epoch === readEpoch.current && serial === serialRef.current
+      const cursor = cursorRef.current
+      const started = performance.now()
+      let delay = POLL_MS
+      busyRef.current = true
+      try {
+        if (cursor.anchor === null && failures === 0) setHint('正在读取设备历史日志…')
+        const r = await api.logcatTail(serial, cursor)
+        if (!current()) return
+        if (r.deviceOffline) throw new Error('等待设备重新连接')
+        failures = 0
+        setHint('')
+        if (r.lines.length) {
+          cursorRef.current = nextCursor(cursor, r.lines, r.anchor, r.reset)
+          const next = mergeBuffer(bufferRef.current, r.lines, r.reset, MAX_LINES)
+          if (next !== bufferRef.current) {
+            const now = new Date().toISOString()
+            if (r.reset && capture.current.firstReceivedAt) capture.current.anchorResets++
+            capture.current.firstReceivedAt ??= now
+            capture.current.lastReceivedAt = now
+            bufferRef.current = next
+            setBuf(next)
+          }
+        }
+        const now = performance.now()
+        if (lastSuccess > 0) {
+          const gap = now - lastSuccess
+          setActualGapMs(prev => prev > 0 ? prev * 0.7 + gap * 0.3 : gap)
+        }
+        lastSuccess = now
+        delay = Math.max(0, POLL_MS - (now - started))
+      } catch (error) {
+        if (!current()) return
+        const message = error instanceof Error ? error.message : String(error)
+        // ADB 暂不可读由现有后端返回 400，也需重试。鉴权或接口契约错误交还手动控制。
+        if (error instanceof RequestError && [401, 403, 404, 405, 413, 415].includes(error.status ?? 0)) {
+          setHint(message)
+          stopped = true
+          setListening(false)
+          return
+        }
+        failures++
+        delay = Math.min(5000, 1000 * 2 ** Math.min(failures - 1, 3))
+        lastSuccess = 0
+        setActualGapMs(0)
+        setHint(`${message}，${delay / 1000} 秒后重试`)
+      } finally {
+        busyRef.current = false
+        if (!stopped) timer = window.setTimeout(tick, delay)
       }
-      if (lastPollAtRef.current > 0) {
-        // 平滑一下：单次抖动不该在界面上跳来跳去
-        const gap = now - lastPollAtRef.current
-        setActualGapMs((prev) => (prev <= 0 ? gap : prev * 0.7 + gap * 0.3))
-      }
-      lastPollAtRef.current = now
-      if (!keepGoing) {
-        setListening(false)
-        return
-      }
-      const elapsed = now - startedAt
-      timer = window.setTimeout(() => void tick(), Math.max(0, POLL_MS - elapsed))
     }
     void tick()
     return () => {
       stopped = true
-      if (timer !== undefined) {
-        window.clearTimeout(timer)
-      }
+      window.clearTimeout(timer)
     }
-  }, [listening, serial, pollOnce])
-
-  /*
-   * 切设备：清掉上一台的缓冲与锚点，别把两台机的日志混在一起。
-   *
-   * 但**只在真的换了一台设备时清**（2026-10-19 修复「莫名其妙自动清空」）：
-   * 设备列表刷新失败时选中设备会被清空（`X → undefined`），设备一忙/一抖就会
-   * `X → 空 → X` 抖一次。旧实现对每次变化都清缓冲，于是攒了几千行会忽然归零。
-   * 判断收进 lib 的纯函数里，好压住三种情形：真换机、短暂丢失、首次选择。
-   */
-  useEffect(() => {
-    deviceEpoch.current++
-    serialRef.current = serial
-    if (shouldClearBufferOnDeviceChange(lastSerialRef.current, serial)) {
-      clearBuffer()
-    }
-    if (serial) {
-      lastSerialRef.current = serial
-    }
-    setHint('')
-  }, [serial, clearBuffer])
+  }, [listening, serial])
 
   /*
    * 拉一次保存过的关键字（2026-10-06，需求 #66）。
@@ -345,30 +301,11 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
 
   // 日志区的滚动容器（不是页面）：跟随、「翻上去就停住」都作用在它身上。
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  /*
-   * 跟随循环自己的几个记录。它们只服务于「这次滚动是不是用户干的」这个判断，
-   * 变化不该触发重渲染，所以放 ref：
-   *   - lastProgrammatic：我们最后一次写下的滚动位置；
-   *   - lastStep：最近一帧推了多少像素（用来算判定容差）；
-   *   - prevFrameHeight：上一帧读到的内容总高（用来识别「内容变矮了」）；
-   *   - backwardStreak：连续判到「位置回退」的帧数（区分「事件迟了一帧」与「用户真在翻」）。
-   */
-  // 浏览窗口的期望起点（null = 最后一页）；仅 follow=false 时参与渲染
   const [browseWant, setBrowseWant] = useState<number | null>(null)
-  /*
-   * 翻页引起的程序性 scrollTop 调整要跳过 onScroll 的跟随恢复判断 ——
-   * 翻页后视口贴到新页底部，不跳过会被误判「用户回到了最新」而立刻恢复跟随，翻页白做。
-   */
   const pagingRef = useRef(false)
-  const lastProgrammaticRef = useRef(0)
-  const lastStepRef = useRef(0)
-  const prevFrameHeightRef = useRef(0)
-  const backwardStreakRef = useRef(0)
-  /*
-   * 不跟随期间的两个记录（需求 #65）。
-   *   - lastUserTop：用户上一次停留的位置。恢复判定要拿它比「他还在往上翻吗」。
-   *   - leftBottom：停住之后，用户有没有**明显离开过**底部。
-   */
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const scrollbarStart = useRef<number | null>(null)
+  const resumeUntil = useRef(0)
   const lastUserTopRef = useRef(0)
   /*
    * 为什么必须有「离开过底部」这个前提（2026-10-06 探针实测抓到的漏判）：
@@ -395,138 +332,49 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
     el.scrollTop = follow ? el.scrollHeight : visibleTopRef.current
     visibleTopRef.current = el.scrollTop
     lastUserTopRef.current = el.scrollTop
-    lastProgrammaticRef.current = el.scrollTop
-    lastStepRef.current = 0
-    backwardStreakRef.current = 0
-    prevFrameHeightRef.current = el.scrollHeight
   }, [active, follow])
 
-  /**
-   * 首次拿到内容时**一步贴底**（2026-10-06，需求 #65）。
-   *
-   * <p>「新行从底部滑出」是给**增量**的观感（需求 #63）。而开头的 2000 行是
-   * 「已经发生过的历史」，让它们从顶部慢慢滑下来没有任何意义 —— 实测那一段要滑 1.9 秒，
-   * 而且中途渲染窗口前移时视口内容会回退一次（探针抓到行号 570 → 13）。
-   * 使用者看到的正是「**上报信息莫名其妙停留在中间部分**」。
-   *
-   * <p>所以第一次有内容时直接一步贴底，之后的新行才交给连续跟随动画。
-   * 这样「一旦勾选就以最快速度到底」（他的原话）在**首屏**这一下是字面成立的。
-   *
-   * <p>用 `useLayoutEffect` 而不是 `useEffect`：要在浏览器绘制之前就把位置放好，
-   * 否则会先画一帧「在顶部」、下一帧才跳到底，那反而是一下看得见的闪。
-   * 同时把跟随循环的三个记录一起对齐 —— 位置是我们自己改的，不能让它在下一次判定里
-   * 变成「用户往上翻」。
-   */
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (!active || !el || !follow || jumpedRef.current || buf.lines.length === 0) {
-      return
-    }
-    el.scrollTop = el.scrollHeight // 浏览器会夹到合法上限，即真正的底部
-    lastProgrammaticRef.current = el.scrollTop
-    lastStepRef.current = 0
-    backwardStreakRef.current = 0
-    prevFrameHeightRef.current = el.scrollHeight
+    if (!active || !el || !follow || jumpedRef.current || buf.lines.length === 0) return
+    el.scrollTop = el.scrollHeight
     visibleTopRef.current = el.scrollTop
     jumpedRef.current = true
   }, [active, buf.lines.length, follow])
 
-  /**
-   * 跟随循环（2026-10-06，需求 #63）—— 本需求的核心。
-   *
-   * <p>原来是每个轮询周期执行一句跳变赋值 `el.scrollTop = el.scrollHeight`：
-   * 一批新行整块瞬移上来，观感就是使用者说的「画面太撕裂」。现在换成**常驻的动画循环**：
-   * 只要处于跟随状态，就每帧读一次滚动几何、朝底部推一点点（位移算法在 `lib/scroll-anim.ts`）。
-   * 于是新行是从视口底边**滑出来**的、整屏缓缓上滚，看不出「一批一批」。
-   *
-   * <p><b>为什么是常驻循环，而不是「内容变了就放一段动画」</b>：常驻循环读的是 DOM 的
-   * 真实几何，任何来源的内容增长都会被自动跟上，不必依赖 React 的渲染时机，
-   * 也不会出现「状态变了但动画没吃到那批内容」的错位。
-   * 代价是跟随期间每帧多一次布局读取 —— 无内容变化时浏览器命中布局缓存，很便宜。
-   *
-   * <p><b>为什么依赖里没有内容</b>：动画是连续的，不能每 100ms 把循环重挂一次
-   * （重挂会把「最近一帧位移」清零，容差判断跟着抖）。循环自己会去看 DOM，有事没事它自己知道。
-   */
+  // 日志窗口换页、行高变化及浏览器滚动锚定都可能改变 scrollTop。动画只追底，不改变勾选。
   useEffect(() => {
     const el = scrollRef.current
-    if (!active || !el || !follow) {
-      return
-    }
-    // 进入跟随的一刻先把基准位置对齐到当前位置。不这么做的话，上一次跟随留下的旧值
-    // 会让「当前位置」看上去大幅回退，紧接着的一次滚动事件就会被误判成用户往上翻 ——
-    // 表现为「刚点开始监听，跟随立刻自己关了」。
-    lastProgrammaticRef.current = el.scrollTop
-    lastStepRef.current = 0
-    backwardStreakRef.current = 0
-    prevFrameHeightRef.current = el.scrollHeight
-
+    if (!active || !el || !follow) return
     let raf = 0
     let lastTs = performance.now()
     const frame = (now: number) => {
       if (!activeRef.current) return
-      const dt = (now - lastTs) / 1000
+      if (scrollbarStart.current === null) {
+        const top = el.scrollTop
+        const next = nextFollowTop(top, el.scrollHeight, el.clientHeight, (now - lastTs) / 1000)
+        if (next > top) el.scrollTop = next
+        visibleTopRef.current = el.scrollTop
+      }
       lastTs = now
-      const before = el.scrollTop
-      visibleTopRef.current = before
-      const height = el.scrollHeight
-
-      /*
-       * 「谁动了位置」分三步判，**顺序不能换**（2026-10-06，需求 #65 重排）。
-       *
-       * ① **内容变矮 → 那一下回退是我们自己造成的**。
-       *    渲染窗口整体前移（跟随时只渲染尾部，滞回前移一次丢 60 行）、本地缓冲丢头、
-       *    后端整段重推，都会让内容总高变小；浏览器随即把 scrollTop 夹回合法范围 ——
-       *    实测那一下是 -826 ~ -1387px，**远比任何容差都大**。
-       *    这一步必须排在「是不是用户往上翻」前面，否则每前移一次窗口，
-       *    跟随就会在用户什么都没做的时候自己关掉（使用者报的「莫名其妙取消勾选」）。
-       *
-       * ② **位置回退超过容差，且连续 {@link USER_SCROLL_CONFIRM_FRAMES} 帧都如此 → 用户在往上翻**。
-       *    要求连续两帧是为了滤掉一次性的滞后（事件派发、滚动锚定调整）；
-       *    真人的翻动会持续，因为确认前的那一帧我们**刻意不推进**，回退差值不会被自己抹平。
-       *
-       * ③ **位置被往下推过 → 基准跟着抬高**。
-       *    不做这一步，贴底之后循环不再写值、基准停在旧的小值上，之后用户真的往上翻时
-       *    反而判不出来（这条让界面断言红过两轮）。注意只在「往下」时对齐，理由见
-       *    `scroll-anim.ts` 的 `isBaselineStale`。
-       */
-      const shrank = isContentShrink(prevFrameHeightRef.current, height)
-      prevFrameHeightRef.current = height
-      if (shrank) {
-        backwardStreakRef.current = 0
-        lastProgrammaticRef.current = before
-      } else if (
-        isUserScrollUp(before, lastProgrammaticRef.current, userScrollTolerance(lastStepRef.current))
-      ) {
-        backwardStreakRef.current++
-        if (backwardStreakRef.current >= USER_SCROLL_CONFIRM_FRAMES) {
-          setFollow(false)
-          return // 不再排下一帧；effect 的清理随后还会取消一次，重复取消无害
-        }
-        // 还没确认的这一帧**不推进**：推了就等于把用户刚拉走的位置又送回去，
-        // 回退差值被我们抹平，下一帧就再也判不出来 —— 表现是「拽不动」。
-        raf = requestAnimationFrame(frame)
-        return
-      } else {
-        backwardStreakRef.current = 0
-      }
-      if (isBaselineStale(before, lastProgrammaticRef.current)) {
-        lastProgrammaticRef.current = before
-      }
-      const next = nextFollowTop(before, height, el.clientHeight, dt)
-      if (next > before) {
-        el.scrollTop = next
-        // 读回**真实值**：浏览器可能把小数取整、或夹到上限。记真实值才能让下一次
-        // 「这次滚动是不是用户的」判断有准确的参照。
-        const applied = el.scrollTop
-        lastStepRef.current = Math.abs(applied - before)
-        lastProgrammaticRef.current = applied
-        visibleTopRef.current = applied
-      }
       raf = requestAnimationFrame(frame)
     }
     raf = requestAnimationFrame(frame)
     return () => cancelAnimationFrame(raf)
   }, [active, follow])
+
+  useEffect(() => {
+    const release = () => { scrollbarStart.current = null }
+    window.addEventListener('pointerup', release)
+    window.addEventListener('pointercancel', release)
+    window.addEventListener('blur', release)
+    return () => {
+      release()
+      window.removeEventListener('pointerup', release)
+      window.removeEventListener('pointercancel', release)
+      window.removeEventListener('blur', release)
+    }
+  }, [active])
 
   /**
    * 不跟随期间的两个记录初始化（需求 #65）。
@@ -557,32 +405,20 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
       : false
   }, [active, follow])
 
-  /**
-   * 用户自己滚动时怎么处理。
-   *
-   * <p><b>跟随中这里什么都不做</b>（2026-10-06，需求 #65 改）：停住跟随的判定全部交给上面的
-   * 动画循环 —— 它每帧都读得到实时位置，比滚动事件更及时，而且拿得到「内容高矮」这个
-   * 事件里没有的信息（窗口前移那一下必须靠它区分）。两处各判一遍只会互相打架。
-   *
-   * <p>不跟随时只有一个职责：**用户把位置挪到接近底部了，就把「自动滚到底」重新勾上** ——
-   * 这正是使用者这一轮明确要的行为（原话：「**手动划到最底下或者接近最底下时自动勾选
-   * 自动滚动到底**」）。三个条件缺一不可：
-   * <ol>
-   *   <li>离底部足够近：用比「贴底」更宽松的 {@link REENGAGE_TOLERANCE_PX}（120px，
-   *       手指在触屏上做惯性滚动、或用滚轮，根本停不进 24px 以内）；</li>
-   *   <li>**不是在往上翻**：位置还在减小就绝不恢复。少了这一条会出现
-   *       「停住 → 判贴底 → 恢复 → 又被拽回底部 → 用户再翻 → 停住」的来回跳，
-   *       也就是使用者说的「滑到最底下也会莫名其妙跳来跳去」；</li>
-   *   <li>**他确实翻走过**（{@link leftBottomRef}）：否则手动点掉勾选之后会被反复勾回来。</li>
-   * </ol>
-   */
+  // 只有实际向下浏览才恢复跟随。布局调整和程序翻页不参与勾选判定。
   const onScroll = () => {
     const el = scrollRef.current
     if (!active || !el) return
     visibleTopRef.current = el.scrollTop
-    if (follow) {
-      return
+    if (scrollbarStart.current !== null) {
+      const delta = el.scrollTop - scrollbarStart.current
+      if (delta < -USER_SCROLL_MIN_EPS_PX) setFollow(false)
+      if (Math.abs(delta) > USER_SCROLL_MIN_EPS_PX) {
+        resumeUntil.current = delta > 0 ? performance.now() + 750 : 0
+        scrollbarStart.current = el.scrollTop
+      }
     }
+    if (follow) return
     // 翻页引发的程序性滚动：跳过本次的跟随恢复判断（见 pagingRef 注释），只更新基准
     if (pagingRef.current) {
       pagingRef.current = false
@@ -626,51 +462,49 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
     if (!isNotScrollingUp(top, previous, USER_SCROLL_MIN_EPS_PX)) {
       return
     }
-    if (leftBottomRef.current) {
+    if (leftBottomRef.current && performance.now() < resumeUntil.current) {
       setFollow(true)
     }
   }
 
-  /**
-   * 滚轮（需求 #63 的「往上拨就停」+ 需求 #65 的「往下拨到底部就恢复」）。
-   *
-   * <p>为什么不只靠 onScroll 的兜底判断：兜底要等滚动事件回来、还要盖住一帧的派发延迟，
-   * 用户会先看到「我往上拨了一下、它还在往下走」。滚轮的**方向**是明确信号，当场用掉，
-   * 一帧的犹豫都没有。
-   *
-   * <p>但「已经没得往上滚」（内容不足一屏、或已经在顶部）时不停：那时往上拨什么都不会发生，
-   * 停了反而没意义 —— 而且之后不会再有滚动事件能把跟随恢复回来，等于永久坏掉。
-   */
-  const onWheel = (e: WheelEvent<HTMLDivElement>) => {
+  const onVerticalGesture = (down: boolean) => {
     const el = scrollRef.current
-    if (!active || !el) {
-      return
-    }
+    if (!active || !el) return
     lastUserTopRef.current = el.scrollTop
-    if (e.deltaY < 0) {
-      if (el.scrollTop > 0) {
-        setFollow(false)
-      }
-      return
-    }
-    // 往下拨：已经在接近底部、而且他确实翻走过，就直接勾回来，不用等滚动事件
-    if (
-      !follow &&
-      leftBottomRef.current &&
-      isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight, REENGAGE_TOLERANCE_PX)
-    ) {
+    resumeUntil.current = down ? performance.now() + 750 : 0
+    if (!down && el.scrollTop > 0) setFollow(false)
+    if (down && !follow && leftBottomRef.current && isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight, REENGAGE_TOLERANCE_PX)) {
       setFollow(true)
     }
   }
 
-  /** 手指碰到日志区就交还控制权：手机上没有「滚轮方向」这种明确信号，先停住最不容易出错。 */
-  const onTouchStart = () => {
-    const el = scrollRef.current
-    if (!active || !el || el.scrollTop <= 0) {
-      return
-    }
-    lastUserTopRef.current = el.scrollTop
-    setFollow(false)
+  const onWheel = (event: WheelEvent<HTMLDivElement>) => {
+    if (!event.ctrlKey && event.deltaY && Math.abs(event.deltaY) > Math.abs(event.deltaX)) onVerticalGesture(event.deltaY > 0)
+  }
+
+  const onTouchStart = (event: TouchEvent<HTMLDivElement>) => {
+    const touch = event.touches[0]
+    touchStart.current = event.touches.length === 1 ? { x: touch.clientX, y: touch.clientY } : null
+  }
+  const onTouchMove = (event: TouchEvent<HTMLDivElement>) => {
+    const start = touchStart.current, touch = event.touches[0]
+    if (event.touches.length !== 1 || !start) return
+    const dy = touch.clientY - start.y
+    if (Math.abs(dy) < 6 || Math.abs(dy) <= Math.abs(touch.clientX - start.x)) return
+    onVerticalGesture(dy < 0)
+    touchStart.current = { x: touch.clientX, y: touch.clientY }
+  }
+  const onScrollKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return
+    if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) onVerticalGesture(false)
+    else if (['ArrowDown', 'PageDown', 'End'].includes(event.key)) onVerticalGesture(true)
+    else if (event.key === ' ') onVerticalGesture(!event.shiftKey)
+  }
+  const onScrollPointer = (event: PointerEvent<HTMLDivElement>) => {
+    const el = event.currentTarget
+    if (event.pointerType !== 'mouse' || event.button !== 0 || event.target !== el || el.scrollHeight <= el.clientHeight) return
+    const right = el.getBoundingClientRect().right
+    if (event.clientX >= right - Math.max(el.offsetWidth - el.clientWidth, 12)) scrollbarStart.current = el.scrollTop
   }
 
   const toggleLevel = (lv: string) => {
@@ -697,6 +531,8 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
       toast.error('先在左侧选一台设备')
       return
     }
+    if (shouldClearBufferOnDeviceChange(bufferSerial.current, serial)) clearBuffer(true)
+    bufferSerial.current = serial
     setHint('')
     setListening(true)
   }
@@ -714,7 +550,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
         toast.error(r.message || '清空失败')
         return
       }
-      clearBuffer()
+      if (bufferSerial.current === serial) clearBuffer(true)
       toast.success('已清空设备日志缓冲')
     } catch (e) {
       if (epoch !== deviceEpoch.current || serial !== serialRef.current) return
@@ -749,11 +585,11 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
   const filtering = useLogFilter(buf, advanced, filterConfig)
   // 勾了「保留其它上报」就不过滤：直接给出全部行的绝对下标。
   // 高级筛选（advanced）不走这条路 —— 那是另一套语义（正则/包含/排除），混在一起会互相打架。
-  const allIdx = useMemo(
-    () => Array.from({ length: buf.lines.length }, (_, i) => i),
-    [buf.lines.length],
-  )
   const keepAll = keepOthers && !advanced
+  const allIdx = useMemo(
+    () => keepAll ? Array.from({ length: buf.lines.length }, (_, i) => i) : [],
+    [keepAll, buf.lines.length],
+  )
   /*
    * 命中导航（2026-10-19）：勾了「保留其它上报」后，在命中之间前后跳，并显示「第几个/共几个」。
    *
@@ -860,23 +696,10 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
     pagingRef.current = true
     row.scrollIntoView({ block: 'start' })
   })
-  /*
-   * 「勾上就停跟随」必须**只在勾选状态切换时**做一次（2026-10-19 修「自动滚到底自己取消勾选」）。
-   *
-   * 这一段原来跟 `buf.lines` 一起放在依赖里：缓冲每来一批行就重跑一次，于是每轮都
-   * setFollow(false) —— 使用者重新勾上「自动滚到底」，下一批日志到达就又被取消，
-   * 表现就是勾选自己跳掉。轮询从 3.5s 提到 0.45s 之后这个抖动变得非常明显。
-   *
-   * 现在拆成两个 effect：
-   *   ① 只依赖 `keepAll`：勾上的那一刻停一次跟随；
-   *   ② 依赖缓冲：负责「停到命中处」，不准再动 follow。
-   */
   useEffect(() => {
-    if (keepAll) {
-      setFollow(false)
-    } else {
+    if (!keepAll) {
       parkedFor.current = null
-      setHitLine(null) // 取消勾选后命中导航消失，游标一起清掉
+      setHitLine(null)
     }
   }, [keepAll])
 
@@ -886,7 +709,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
   }, [keyword])
 
   useEffect(() => {
-    if (!keepAll) {
+    if (!keepAll || follow) {
       return
     }
     if (keyword.trim() === '') {
@@ -901,7 +724,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
     // jumpToHits 每轮渲染都是新的引用，进依赖会让这个效果每次都跑 —— 有意为之：
     // 真正的「只停一次」由 parkedFor 把关，这里只需要在关键字或勾选状态变化时重判。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keepAll, keyword, levels, buf.lines])
+  }, [keepAll, follow, keyword, levels, buf.lines])
 
   const followWindowStart = lineWindowStart(
     shownIdx.length,
@@ -974,7 +797,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => setListening(false)}
+                onClick={() => { ++readEpoch.current; setListening(false); setHint('') }}
                 disabled={!listening}
               >
                 <Pause className="mr-1 h-3.5 w-3.5" />
@@ -992,7 +815,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
                   listening ? 'bg-emerald-500' : 'bg-muted-foreground/40',
                 )}
               />
-              <span>{listening ? '监听中' : '已停止'}</span>
+              <span>{listening ? (serial ? '监听中' : '等待设备重连') : '已停止'}</span>
               <span className="opacity-60">·</span>
               {/* 频率常驻显示，而不是只在「监听中」才出现：没选设备时监听根本起不来，
                   那种写法下用户永远看不到刷新频率 —— 而这恰恰是他决定要不要点开始之前
@@ -1015,7 +838,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
               <label>正则表达式<Input aria-label="日志正则表达式" className="h-8 font-mono" value={filterRegex} onChange={e => setFilterRegex(e.target.value)} /></label>
               <label>Tag（精确匹配）<Input aria-label="日志Tag" className="h-8" value={filterTag} onChange={e => setFilterTag(e.target.value)} /></label>
               <label>PID（逗号分隔）<Input aria-label="日志PID" className="h-8" value={filterPid} onChange={e => setFilterPid(e.target.value)} /></label>
-              <p className="text-muted-foreground sm:col-span-2 lg:col-span-3">与下方关键字、级别同时生效。无法识别 Tag/PID 的续行保留，再按关键词和正则筛选。计算超过 2 秒自动终止。</p>
+              <p className="text-muted-foreground sm:col-span-2 lg:col-span-3">多项筛选同时生效。无 Tag/PID 的续行参与文本匹配，超时上限 2 秒。</p>
               {/* Worker即使很快完成也不增删状态行，避免展开后控制卡再跳一次。 */}
               <p role={filtering.error ? 'alert' : 'status'} aria-live="polite" className={cn('min-h-4 sm:col-span-2 lg:col-span-3', filtering.error ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground')}>
                 {filtering.error || (filtering.busy ? '正在筛选，采集和停止仍可使用…' : '')}
@@ -1049,7 +872,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
                         jumpToHits()
                       }
                     }}
-                    placeholder="例如 SudReport 或 isIn=true（回车定位到命中处）"
+                    placeholder="回车定位匹配行"
                     className="h-8 pr-7 font-mono text-xs"
                   />
                   {/* 清除按钮只在有内容时出现 —— 空输入框上挂一个叉是纯噪音。
@@ -1161,7 +984,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
                 · 两组数字都预留9位等宽格；工具条不折行，窄屏可横向滚动，数字变化不推动后面的按钮。
             */}
             <span className="inline-flex shrink-0 items-center whitespace-nowrap" data-testid="logcat-counts">
-              累计 <span className="inline-block w-[9ch] shrink-0 text-right font-mono tabular-nums text-foreground" data-testid="logcat-total-count">{buf.lines.length}</span> 行，筛后{' '}
+              累计 <span className="inline-block w-[9ch] shrink-0 text-right font-mono tabular-nums text-foreground" data-testid="logcat-total-count">{buf.total}</span> 行，筛后{' '}
               <span
                 data-testid="logcat-shown-count"
                 className={cn(
@@ -1178,7 +1001,15 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
                 data-testid="logcat-follow"
                 type="checkbox"
                 checked={follow}
-                onChange={(e) => setFollow(e.target.checked)}
+                onChange={e => {
+                  resumeUntil.current = 0
+                  if (e.target.checked) {
+                    jumpedRef.current = false
+                    pendingJumpRef.current = null
+                    parkedFor.current = keyword
+                  }
+                  setFollow(e.target.checked)
+                }}
                 className="h-3 w-3"
               />
               自动滚到底
@@ -1186,13 +1017,16 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
             {/* 保留其它上报（需求 #89）：勾上后不再屏蔽其它行、停止滚动、停在命中处 */}
             <label
               className="flex items-center gap-1"
-              title="勾选后：其它上报不再被屏蔽（命中行仍高亮），并停止自动滚动、停在命中处"
+              title="显示全部上报，高亮匹配行并暂停自动滚动"
             >
               <input
                 data-testid="logcat-keep-others"
                 type="checkbox"
                 checked={keepOthers}
-                onChange={(e) => setKeepOthers(e.target.checked)}
+                onChange={e => {
+                  if (e.target.checked && !advanced) setFollow(false)
+                  setKeepOthers(e.target.checked)
+                }}
                 className="h-3 w-3"
               />
               保留其它上报
@@ -1201,7 +1035,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
               variant="ghost"
               size="sm"
               className="h-6 px-2 text-xs"
-              onClick={() => clearBuffer()}
+              onClick={() => clearBuffer(false)}
               disabled={buf.lines.length === 0}
             >
               <RefreshCw className="mr-1 h-3 w-3" />
@@ -1209,7 +1043,9 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
             </Button>
             <Button variant="outline" size="sm" className="h-6 px-2 text-xs" data-testid="logcat-export-filtered" disabled={shownIdx.length === 0 || (advanced && filtering.busy)} onClick={() => { try { downloadLogExport(logExportText(buf.lines, shownIdx), 'filtered'); toast.success(`已导出 ${shownIdx.length} 行筛选日志`) } catch { toast.error('日志导出失败，请重试') } }}>导出筛选</Button>
             <Button variant="outline" size="sm" className="h-6 px-2 text-xs" data-testid="logcat-export-all" disabled={buf.lines.length === 0} onClick={() => { try { downloadLogExport(logExportText(buf.lines), 'all'); toast.success(`已导出 ${buf.lines.length} 行本地日志`) } catch { toast.error('日志导出失败，请重试') } }}>导出全部</Button>
-            <Button variant="outline" size="sm" className="h-6 px-2 text-xs" data-testid="logcat-export-metadata" disabled={buf.lines.length === 0 || (advanced && filtering.busy)} onClick={() => downloadLogMetadata({ schemaVersion: 1, exportedAt: new Date().toISOString(), device: { serial: selected, model: devices.find(d => d.serial === selected)?.model ?? null }, collection: capture.current, buffer: { retainedLines: buf.lines.length, receivedInCurrentSegment: buf.total, discardedInCurrentSegment: Math.max(0, buf.total - buf.lines.length), capacity: MAX_LINES, filteredLines: shownIdx.length }, filter: { advanced, effective: filtering.effective, error: filtering.error || null }, completeness: capture.current.anchorResets ? 'ANCHOR_RESET_DETECTED' : 'CURRENT_BUFFER_ONLY', warning: '仅描述浏览器保留范围；设备环形缓冲此前丢弃的行数未知。日志文件保持 UTF-8 原文。' })}>导出元信息</Button>
+            <Button variant="outline" size="sm" className="h-6 px-2 text-xs" data-testid="logcat-export-metadata" disabled={buf.lines.length === 0 || (advanced && filtering.busy)} onClick={() => downloadLogMetadata({ schemaVersion: 1, exportedAt: new Date().toISOString(), device: { serial: bufferSerial.current, model: devices.find(d => d.serial === bufferSerial.current)?.model ?? null }, collection: capture.current, buffer: { retainedLines: buf.lines.length, receivedInCurrentSegment: buf.total, discardedInCurrentSegment: Math.max(0, buf.total - buf.lines.length), capacity: MAX_LINES, filteredLines: shownIdx.length }, filter: { advanced, effective: filtering.effective, error: filtering.error || null }, completeness: capture.current.anchorResets ? 'ANCHOR_RESET_DETECTED' : 'CURRENT_BUFFER_ONLY', warning: '仅描述浏览器保留范围；设备环形缓冲此前丢弃的行数未知。日志文件保持 UTF-8 原文。' })}>导出元信息</Button>
+            {buf.lines.length > 0 && bufferSerial.current !== serial && <span>当前日志来自 {bufferSerial.current}</span>}
+            {capture.current.anchorResets > 0 && <span>读取位置已重新同步，期间日志可能有缺口</span>}
             {buf.lines.length >= MAX_LINES && (
               <span className="text-amber-600 dark:text-amber-400">
                 本地只保留最近 {MAX_LINES} 行
@@ -1236,7 +1072,13 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
             ref={scrollRef}
             onScroll={onScroll}
             onWheel={onWheel}
+            tabIndex={0}
+            role="region"
+            aria-label="上报日志"
+            onKeyDown={onScrollKey}
+            onPointerDown={onScrollPointer}
             onTouchStart={onTouchStart}
+            onTouchMove={onTouchMove}
             data-testid="logcat-scroll"
             data-rendered={windowEnd - windowStart}
             data-line-offset={lineOffset}
@@ -1253,7 +1095,7 @@ export function LogcatPage({ active = true }: { active?: boolean }) {
               hitClass={KEYWORD_HIT_CLASS}
               emptyText={
                 buf.lines.length === 0
-                  ? '还没有内容 —— 点「开始监听」，然后在手机上操作。'
+                  ? '暂无上报日志'
                   : '当前关键字 / 级别条件下没有匹配的行'
               }
             />

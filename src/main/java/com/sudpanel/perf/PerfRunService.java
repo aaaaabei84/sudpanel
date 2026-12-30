@@ -977,8 +977,7 @@ public class PerfRunService {
                                 .anyMatch(c -> "SUSPECT".equals(strOrNull(c.get("verdict"))));
                         if (suspect) {
                             notify("SudPanel 性能判定：run#" + st.id + " " + gameName
-                                    + " 疑似内存持续增长。建议再跑一次「重复开关游戏」做对照 —— "
-                                    + "它链路相同但局内只待几秒：若照样每圈稳定增长，说明与游戏运行时长无关。");
+                                    + " 疑似内存持续增长。对照模式：重复开关游戏。");
                         }
                     }
                     // 本游戏判定完毕后，用它最后一个有效圈的关后基线更新「前序水位」，传给下一个游戏
@@ -2467,6 +2466,7 @@ public class PerfRunService {
             // 未配置列表项 rid：无法判断是否在列表页，直接放弃恢复
             return false;
         }
+        boolean customBackSent = false;
         // 最多重试 5 轮：每轮 dump 一次判断界面，并尝试各种路径回到列表页
         for (int i = 0; i < 5; i++) {
             recordEvent(st,PerfRunFacts.Type.RECOVERY_ATTEMPT,"RECOVERY",PerfRunFacts.Reason.RECOVERY_FAILED,null);
@@ -2485,6 +2485,24 @@ public class PerfRunService {
                 return true;
             }
             try {
+                // 动画中的 Custom 界面可能始终无法生成控件树；只在系统确认前台组件时返回。
+                var focus = adb.shell(st.device, "dumpsys window | grep mCurrentFocus", 5);
+                String component = resource(st, "perf_package") + "/" + System.getenv().getOrDefault("SUDPANEL_ACTIVITY_PREFIX", "example.demo.activity.");
+                if (focus != null && focus.ok()) {
+                    String window = focus.out().trim();
+                    if (window.endsWith(" " + component + "CustomGameActivity}")) {
+                        if (!customBackSent && !stopped(st)) {
+                            customBackSent = adb.shell(st.device, "input keyevent KEYCODE_BACK", 5).ok();
+                            log.info("run#{} Custom 游戏正在恢复列表，系统返回指令成功={}", st.id, customBackSent);
+                        }
+                        sleep(1500);
+                        continue;
+                    }
+                    if ((xml == null || xml.isEmpty()) && window.endsWith(" " + component + "MainActivity}")) {
+                        sleep(1000);
+                        continue;
+                    }
+                }
                 // 对局中 dump 失败（xml 空，TextureView 持续渲染进不了 idle）→ 按「分组优先、
                 // 回落固定坐标」点一次结束游戏兜底（与主流程 tapStopGameOnce 同一套取坐标逻辑）
                 if (xml == null || xml.isEmpty()) {

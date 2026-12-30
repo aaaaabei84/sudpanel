@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, Palette, RotateCcw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from './ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { APPEARANCE_PRESETS, DEFAULT_APPEARANCE, appearanceBackgroundUrl, sameAppearance, type Appearance, type AppearanceBackgroundChange } from '@/lib/appearance'
 import { useTheme } from '@/lib/theme'
 
@@ -133,17 +133,16 @@ export function AppearanceSettings() {
       <Palette className="h-4 w-4" /><span className="hidden sm:inline">外观</span>
     </Button>
     <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogContent className="flex max-h-[90svh] flex-col overflow-hidden sm:max-w-2xl" showCloseButton={!busy} data-testid="appearance-dialog">
+      <DialogContent aria-describedby={undefined} className="flex max-h-[90svh] flex-col overflow-hidden sm:max-w-2xl" showCloseButton={!busy} data-testid="appearance-dialog">
         <DialogHeader className="shrink-0 pr-6">
           <DialogTitle>外观设置</DialogTitle>
-          <DialogDescription>调整后立即预览，保存后下次打开仍生效。取消会还原；已保存的外观随完整数据备份迁移。</DialogDescription>
         </DialogHeader>
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-1">
           {(readError || error || snapshot.warning) && <div role="alert" className="rounded-xl border border-amber-500/40 bg-background p-3 text-sm">
             <p>{error || readError || snapshot.warning}</p>
             <Button className="mt-2" size="sm" variant="outline" disabled={busy || loading} onClick={() => void reread()}>重新加载已保存外观</Button>
           </div>}
-          {!loaded && <p role="status" className="py-6 text-center text-muted-foreground">{loading ? '正在读取外观设置…' : '读取后即可调整；当前显示安全默认外观。'}</p>}
+          {!loaded && <p role="status" className="py-6 text-center text-muted-foreground">{loading ? '正在读取外观设置…' : '配置读取中，当前显示默认外观。'}</p>}
           <fieldset disabled={!loaded || loading || busy} className="min-w-0 space-y-5 disabled:opacity-60">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               {([{ value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }, { value: 'system', label: '跟随系统' }] as const).map(mode => <Button key={mode.value} type="button" variant={draft.mode === mode.value ? 'default' : 'outline'} aria-pressed={draft.mode === mode.value} onClick={() => change({ ...draft, mode: mode.value })}>{mode.label}</Button>)}
@@ -162,7 +161,7 @@ export function AppearanceSettings() {
               </div>
               <input ref={fileInput} type="file" accept="image/png,image/jpeg" aria-label="选择背景图片" data-testid="appearance-background-input" className="hidden" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; void chooseImage(file) }} />
               {backgroundUrl ? <img src={backgroundUrl} alt="背景图片预览" data-testid="appearance-background-preview" className="h-28 w-full rounded-lg border object-cover" /> : <div className="rounded-lg border border-dashed p-5 text-center text-sm text-muted-foreground" data-testid="appearance-background-empty">未设置图片，使用纯色背景</div>}
-              <p className="text-xs leading-relaxed text-muted-foreground">PNG / JPEG，最大 5 MiB；边长不超过 8192 像素，总像素不超过 2400 万。选图只在本机预览，点击“保存外观”后保存到本机服务；取消会还原。</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">PNG / JPEG，最大 5 MiB，边长上限 8192 像素，总像素上限 2400 万。</p>
               {readingImage && <p role="status" className="text-xs text-muted-foreground">正在读取图片…</p>}
               {draft.reducedEffects && backgroundUrl && <p className="text-xs text-muted-foreground">减少特效已暂时隐藏页面背景图，关闭后恢复。</p>}
             </section>
@@ -172,8 +171,7 @@ export function AppearanceSettings() {
             <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
               {([{ key: 'surfaceOpacity', label: '面板不透明度', min: 0, max: 100, unit: '%' }, { key: 'controlOpacity', label: '交互控件不透明度', min: 0, max: 100, unit: '%' }, { key: 'blur', label: '模糊强度', min: 0, max: 24, unit: 'px' }, { key: 'radius', label: '卡片圆角', min: 12, max: 28, unit: 'px' }, { key: 'shadow', label: '阴影强度', min: 0, max: 100, unit: '%' }] as const).map(item => <label key={item.key} className="block text-sm"><span className="mb-2 flex items-center justify-between gap-2"><span>{item.label}</span><output className="font-mono text-xs tabular-nums text-muted-foreground">{draft[item.key]} {item.unit}</output></span><input className="w-full accent-primary" aria-label={item.label} type="range" min={item.min} max={item.max} step={1} value={draft[item.key]} onChange={e => change({ ...draft, [item.key]: Number(e.target.value) })} /></label>)}
             </div>
-            <label className="flex cursor-pointer items-start gap-2 rounded-xl border bg-background/70 p-3 text-sm"><input type="checkbox" className="mt-1 accent-primary" checked={draft.reducedEffects} onChange={e => change({ ...draft, reducedEffects: e.target.checked })} /><span><span className="block font-medium">减少特效</span><span className="text-xs text-muted-foreground">关闭背景模糊和装饰动效，提高面板不透明度；采样与图表刷新频率保持原设置。</span></span></label>
-            <p className="text-xs leading-relaxed text-muted-foreground">交互控件不透明度单独控制按钮、页签、选项和输入框的底色：0% 保持清透玻璃，100% 为实色底板，文字与果冻回弹不受影响。面板不透明度只控制大面板和弹窗。强调色按明暗模式校正文字对比度。</p>
+            <label className="flex cursor-pointer items-start gap-2 rounded-xl border bg-background/70 p-3 text-sm"><input type="checkbox" className="mt-1 accent-primary" checked={draft.reducedEffects} onChange={e => change({ ...draft, reducedEffects: e.target.checked })} /><span><span className="block font-medium">减少特效</span><span className="text-xs text-muted-foreground">关闭背景模糊与装饰动效，提高面板不透明度。</span></span></label>
           </fieldset>
         </div>
         <DialogFooter className="shrink-0 sm:justify-between">

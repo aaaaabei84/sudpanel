@@ -142,7 +142,7 @@ try {
   before=await ev('window.deviceFixture.count')
   await ev(`window.deviceFixture.queue.push({devices:[{serial:'MOCK-UNAUTHORIZED',model:'未授权手机',status:'unauthorized'}]})`);await clickText('刷新设备')
   await waitFor(`window.deviceFixture.done>=${before+1}`);await sleep(80)
-  check('未授权设备显示授权操作指引',await ev(`document.body.innerText.includes('有手机未授权')&&document.body.innerText.includes('允许 USB 调试')`))
+  check('未授权设备显示授权操作指引',await ev(`document.body.innerText.includes('设备未授权')&&document.body.innerText.includes('允许 USB 调试')`))
   before=await ev('window.deviceFixture.count')
   await ev(`window.deviceFixture.queue.push({devices:[{serial:'MOCK-OFFLINE',model:'离线手机',status:'offline'}]})`);await clickText('刷新设备')
   await waitFor(`window.deviceFixture.done>=${before+1}`);await sleep(80)

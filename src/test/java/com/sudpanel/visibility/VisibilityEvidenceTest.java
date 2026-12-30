@@ -36,5 +36,16 @@ class VisibilityEvidenceTest {
         assertFalse(settlement.contains("cancel_ready_btn"));
     }
     @Test void anotherPlayersEventCannotConfirmTheLocalClick(){String text=line("101.2","11","notifyAppChangePlayerStatus==== other-player mg_common_player_in {\"isIn\":true,\"retCode\":0}");assertFalse(VisibilityEvidence.event(text,new BigDecimal("101"),"11","mg_common_player_in","isIn",true,"local-player"));assertTrue(VisibilityEvidence.event(text.replace("other-player","local-player"),new BigDecimal("101"),"11","mg_common_player_in","isIn",true,"local-player"));}
+    @Test void peerCaptainUsesCurrentEntryIdentityAndOnlyPostPushCaptainEvents() {
+        var dev=org.mockito.Mockito.mock(VisibilityDevice.class,org.mockito.Mockito.CALLS_REAL_METHODS);
+        org.springframework.test.util.ReflectionTestUtils.setField(dev,"entryStart",new BigDecimal("100"));
+        String identity=line("101.1","11","mg_common_game_player_self_info {\"uid\":\"me\"}");
+        String captain="peer mg_common_player_captain {\"isCaptain\":true,\"retCode\":0}";
+        org.mockito.Mockito.doReturn(identity+line("103.1","11",captain)).when(dev).logs();
+        assertDoesNotThrow(()->dev.requirePeerCaptain(new BigDecimal("102"),"11","peer"));
+        org.mockito.Mockito.doReturn(identity+line("101.8","11",captain)).when(dev).logs();
+        org.mockito.Mockito.doThrow(new IllegalStateException("still waiting")).when(dev).pause(400);
+        assertEquals("still waiting",assertThrows(IllegalStateException.class,()->dev.requirePeerCaptain(new BigDecimal("102"),"11","peer")).getMessage());
+    }
     @Test void localIdentityMustBelongToTheSameEntryAndProcess(){String text=line("100.5","11","mg_common_game_player_self_info {\"uid\":\"old-player\"}")+line("101.5","12","mg_common_game_player_self_info {\"uid\":\"other-process\"}")+line("101.5","11","mg_common_game_player_self_info {\"uid\":\"local-player\"}");assertEquals("local-player",VisibilityEvidence.selfId(text,new BigDecimal("101"),"11"));assertThrows(IllegalStateException.class,()->VisibilityEvidence.selfId(text,new BigDecimal("100"),"11"));}
 }

@@ -12,13 +12,11 @@ import static org.mockito.Mockito.*;
 
 /** 多页原生控件夹具：不连接 ADB，不依赖手机或正式数据库。 */
 class VisibilityTraversalTest {
-    @org.junit.jupiter.api.Test void readyUsesTheNativePairedButtonRegardlessOfScreenSide() throws Exception {
-        String row="<node package='test.game' class='android.widget.Button' enabled='true' clickable='true' text='%s'/>";
-        String xml="<hierarchy><node>"+row.formatted("准备")+row.formatted("退出游戏")+"</node><node>"+row.formatted("准备")+"</node></hierarchy>";
-        var parser=javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder();
-        var doc=parser.parse(new org.xml.sax.InputSource(new java.io.StringReader(xml)));
-        assertEquals("准备",VisibilityDevice.nativeReady(doc,"test.game").getAttribute("text"));
-        assertNull(VisibilityDevice.nativeReady(doc,"different.game"));
+    @Test void joinedAndReadyScenesNeverFallBackToDeviceTaps() {
+        Fake f = new Fake();
+        var driver = f.driver();
+        for (String scene : List.of("JOINED", "READY", "NON_HOST"))
+            assertThrows(IllegalArgumentException.class, () -> driver.scene(scene, "11"));
     }
     @TempDir Path temp;
     private static final Consumer<Map<String,Boolean>> NO_CHANGE=m->{};

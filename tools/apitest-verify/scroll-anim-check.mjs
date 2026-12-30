@@ -321,15 +321,14 @@ console.log('\n=== 本地缓冲：丢头之后绝对序号不能变（这是记�
     absIndexOf(buf, 0) === 2 && absIndexOf(buf, 9) === 11)
 
   const reset = mergeBuffer(buf, ['x', 'y'], true, 10)
-  check('★ reset 是整段替换，不是追加', reset.lines.length === 2 && reset.lines[0] === 'x')
-  check('★ reset 后总数也复位（否则绝对序号与内容对不上）',
-    reset.total === 2 && droppedCount(reset) === 0)
+  check('同设备断点追加新段，容量仍为 10 行', reset.lines.length === 10 && reset.lines[0] === 'e' && reset.lines[9] === 'y')
+  check('断点后绝对行号继续递增', reset.total === 14 && droppedCount(reset) === 4)
 
   const noLimit = mergeBuffer(EMPTY_LOG_BUFFER, ['a', 'b', 'c'], false, 0)
   check('上限配成 0 时不裁剪（防呆：不该把内容全丢掉）', noLimit.lines.length === 3)
 
   const emptyReset = mergeBuffer(buf, [], true, 10)
-  check('reset 且一行都没有：整段清空', emptyReset.lines.length === 0 && emptyReset.total === 0)
+  check('空窗口保留已有缓冲', emptyReset === buf)
 }
 
 console.log('\n=== 基准滞后（实测让界面断言红了两轮的那个坑）===')

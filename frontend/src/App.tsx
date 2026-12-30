@@ -42,6 +42,7 @@ import { PageErrorBoundary } from '@/components/page-error-boundary'
 import { Skeleton } from '@/components/ui/skeleton'
 
 const DashboardPage = lazy(() => import('@/pages/dashboard').then(m => ({ default: m.DashboardPage })))
+const AndroidDemoPage = lazy(() => import('@/pages/android-demo'))
 const WalkthroughPage = lazy(() => import('@/pages/walkthrough').then(m => ({ default: m.WalkthroughPage })))
 const VisibilityPage = lazy(() => import('@/pages/visibility').then(m => ({ default: m.VisibilityPage })))
 const PerfPage = lazy(() => import('@/pages/perf').then(m => ({ default: m.PerfPage })))
@@ -69,14 +70,15 @@ import {
   Sun,
 } from 'lucide-react'
 
-const NAV: { key: PanelPage; label: string; desc: string; icon: typeof Gamepad2 }[] = [
-  { key: 'dashboard', label: '首页', desc: '设备 / 快捷入口 / 最近运行', icon: LayoutDashboard },
-  { key: 'verify', label: '功能走查', desc: 'APP→MG / MG→APP · 人工操作与证据判定', icon: ListChecks },
-  { key: 'visibility', label: 'UI显隐', desc: '配置切换 / 对照截图 / 人工判定', icon: Eye },
-  { key: 'perf', label: '性能测试', desc: 'M6 压测 / 异常时序', icon: Gauge },
-  { key: 'monitor', label: '实时性能监测', desc: '独立查看应用 CPU / 内存变化', icon: Activity },
-  { key: 'apitest', label: '接口测试', desc: 'M7 接口用例 / 定时 / 批量', icon: Plug },
-  { key: 'logcat', label: '上报查询', desc: '实时查看手机上报日志', icon: ScrollText },
+const NAV: { key: PanelPage; label: string; icon: typeof Gamepad2 }[] = [
+  { key: 'dashboard', label: '首页', icon: LayoutDashboard },
+  { key: 'verify', label: '功能走查', icon: ListChecks },
+  { key: 'visibility', label: 'UI显隐', icon: Eye },
+  { key: 'perf', label: '性能测试', icon: Gauge },
+  { key: 'monitor', label: '实时性能监测', icon: Activity },
+  { key: 'android-demo', label: 'Android Demo 自动化', icon: Smartphone },
+  { key: 'apitest', label: '接口测试', icon: Plug },
+  { key: 'logcat', label: '上报查询', icon: ScrollText },
   // 2026-10-04（需求 #45）：「测试点管理」不再是这里的一项 —— 它收进了 mgtoapp 页的弹窗。
 ]
 
@@ -266,7 +268,7 @@ function Application() {
                   onClick={() => void refresh()}
                   aria-busy={devicesRefreshing}
                   aria-label="刷新设备"
-                  title={devicesRefreshing ? '正在检查设备；再次点击将重新检查' : '立即检查设备'}
+                  title={devicesRefreshing ? '正在检查设备' : '立即检查设备'}
                 >
                   <RefreshCw className={cn('h-3.5 w-3.5', devicesRefreshing && 'animate-spin')} />
                   <span className="app-sidebar-label">刷新设备</span>
@@ -305,9 +307,6 @@ function Application() {
             <SidebarTrigger className="-ml-1" />
             <div className="flex min-w-0 items-baseline gap-2">
               <h1 className="truncate text-base font-bold tracking-tight">{current.label}</h1>
-              <span className="hidden truncate text-xs text-muted-foreground/80 sm:inline">
-                {current.desc}
-              </span>
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
               <AppearanceSettings />
@@ -356,6 +355,7 @@ function Application() {
             对其它页面无影响：它们的根是 flex item，宽度照旧撑满、高度照内容，`space-y-*` 照常生效。
           */}
           <main ref={mainScroll} className="flex min-h-0 flex-1 flex-col overflow-auto p-4 md:p-6" style={{ scrollbarGutter: 'stable' }}>
+            {page === 'android-demo' && <PageSlot label="Android Demo 自动化"><AndroidDemoPage serial={selected ?? null} /></PageSlot>}
             {page === 'dashboard' && <PageSlot label="首页"><DashboardPage onNavigate={navigate} /></PageSlot>}
             {walkOpened && <PageVisibilityContext.Provider value={walkActive}><div hidden={!walkActive}><PageSlot label="功能走查" hidden={!walkActive}><WalkthroughPage active={walkActive} initialDirection={page === 'apptomg' ? 'APPTOMG' : page === 'mgtoapp' ? 'MGTOAPP' : undefined} /></PageSlot></div></PageVisibilityContext.Provider>}
             {visibilityOpened && <PageVisibilityContext.Provider value={page === 'visibility'}><div hidden={page !== 'visibility'}><PageSlot label="UI显隐" hidden={page !== 'visibility'}><VisibilityPage active={page === 'visibility'} /></PageSlot></div></PageVisibilityContext.Provider>}

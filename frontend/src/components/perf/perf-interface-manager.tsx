@@ -97,6 +97,8 @@ export function PerfInterfaceManager({active,locked,onCases,onSelectionSaved,onB
   }
   const disabled=busy||locked
   const selection=state?.selection
+  const missingRoles = selection && state ? roles.filter(([key]) => !optionalRoles.includes(key) &&
+    !state.cases.some(c => c.id === selection[key] && c.groupId === selection.groupId && c.enabled)) : []
   const groupedCases=state?.cases.filter(c=>c.groupId===caseGroup)??[]
   const envGroups=state?.envGroups??[]
   const envList=state?.environments.filter(e=>environmentGroup==='all'||groupKey(e.groupId)===environmentGroup)??[]
@@ -111,9 +113,10 @@ export function PerfInterfaceManager({active,locked,onCases,onSelectionSaved,onB
             {envGroups.map(group=><optgroup key={group.id} label={group.name}>{state?.environments.filter(env=>env.groupId===group.id).map(env=><option key={env.id} value={env.id}>{env.name}</option>)}</optgroup>)}
             {!!state?.environments.some(env=>env.groupId==null)&&<optgroup label="未分组">{state?.environments.filter(env=>env.groupId==null).map(env=><option key={env.id} value={env.id}>{env.name}</option>)}</optgroup>}
           </NativeSelect></label>
-          <label className="space-y-1 text-sm">用例分组<NativeSelect className={selectClass} aria-label={ariaPrefix+'执行用例组'} value={selection?.groupId??''} disabled={disabled||!state} onChange={e=>void select({groupId:Number(e.target.value)||null,caseBatch:null,caseStart:null,caseEnd:null,caseClear:null,caseRunaway:null})}><option value="">选择用例分组</option>{state?.groups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</NativeSelect></label>
+          <label className="space-y-1 text-sm">用例分组<NativeSelect className={selectClass} aria-label={ariaPrefix+'执行用例组'} value={selection?.groupId??''} disabled={disabled||!state} onChange={e=>void select({groupId:Number(e.target.value)||null,caseBatch:null,caseStart:null,caseEnd:null,caseClear:null,caseRunaway:null,...Object.fromEntries(roles.map(([key])=>[key,null]))})}><option value="">选择用例分组</option>{state?.groups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</NativeSelect></label>
         </div>
-        <p className="text-xs text-muted-foreground">运行时使用所选环境，游戏标签内已填写的参数优先。</p>
+        <p className="text-xs text-muted-foreground">游戏标签参数优先于环境配置。</p>
+        {api !== perfInterfaces && !!selection?.groupId && missingRoles.length > 0 && <p role="status" className="text-sm text-amber-500">本轮缺少已启用的请求绑定：{missingRoles.map(([,label]) => label).join('、')}。</p>}
         {error&&!open&&<p role="alert" className="text-sm text-destructive">{error}<Button size="sm" variant="ghost" disabled={disabled} onClick={()=>void refresh().then(()=>setError('')).catch(e=>setError(String(e)))}>重新读取</Button></p>}
       </CardContent>
     </Card>
@@ -129,7 +132,7 @@ export function PerfInterfaceManager({active,locked,onCases,onSelectionSaved,onB
         </div>
         {caseGroup!=null&&state&&<GroupBindings key={caseGroup} groupId={caseGroup} cases={state.cases} api={api} roles={roles} disabled={disabled} save={(group,binding)=>mutate(()=>api.saveGroupBinding(group,binding))}/>}
         <div className="space-y-2">{groupedCases.map(c=><div key={c.id} className="flex items-center justify-between gap-2 rounded-md border p-3"><div className="min-w-0"><p className="truncate text-sm font-medium">{c.name}{!c.enabled?' · 已停用':''}</p><p className="truncate font-mono text-xs text-muted-foreground">{c.method} {c.url||'待填写请求地址'}</p></div><div className="flex shrink-0 gap-1"><Button size="sm" variant="outline" disabled={disabled} onClick={()=>setCaseDraft({...c})}><Pencil className="size-3"/>编辑</Button><Button size="icon" variant="ghost" disabled={disabled} aria-label={'删除'+c.name} onClick={()=>void remove(()=>api.deleteCase(c.id),'删除'+moduleName+'用例「'+c.name+'」？')}><Trash2 className="size-4"/></Button></div></div>)}</div>
-        {!groupedCases.length&&<p className="text-sm text-muted-foreground">在这个组中建立所需请求，并在上方保存该组的请求绑定。</p>}
+        {!groupedCases.length&&<p className="text-sm text-muted-foreground">本组暂无用例</p>}
       </div>:<div className="space-y-3">
         <div className="flex flex-wrap gap-2"><NativeSelect aria-label={'管理'+ariaPrefix+'环境分组'} className="h-9 min-w-48 rounded-md border bg-background px-2 text-sm" value={environmentGroup} disabled={disabled} onChange={e=>setEnvironmentGroup(e.target.value)}><option value="all">全部环境</option>{groupOptions}</NativeSelect>
           <Button size="sm" variant="outline" disabled={disabled} onClick={()=>setNaming({kind:'envGroup',id:null,name:''})}>新建分组</Button>

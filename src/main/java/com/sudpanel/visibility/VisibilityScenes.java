@@ -85,6 +85,13 @@ public class VisibilityScenes {
         db.update("UPDATE visibility_game_meta SET mgid=?,room_id=?,machine_uid=?,human_count=?,ai_count=?,ai_level=?,peer_uid=?,runaway_uid=?,config_version=1 WHERE game_id=?",
             next.mgid().trim(),next.roomId(),next.machineUid(),next.humanCount(),next.aiCount(),next.aiLevel(),next.peerUid(),next.runawayUid(),id);
     }
+    Map<String,Integer> environmentPrefixSizes(long id) {
+        var vars=api.getVars(id);
+        return Map.of("base",sourceSize(vars.base()),"header",sourceSize(vars.header()),"body",sourceSize(vars.body()));
+    }
+    private static int sourceSize(List<ApiVariables.Var> source) {
+        return (int)source.stream().filter(v->v!=null&&v.name()!=null&&!v.name().isBlank()).count();
+    }
     public List<Map<String,Object>> cases(){return api.listCases().stream().filter(ApiSpec::enabled).map(c->Map.<String,Object>of("id",c.id(),"name",c.displayName())).toList();}
     public List<Map<String,Object>> envs(){return api.listEnvs().stream().map(e->Map.<String,Object>of("id",e.id(),"name",e.name())).toList();}
 
@@ -136,6 +143,7 @@ public class VisibilityScenes {
             if(room==null||room.isBlank()||room.length()>128||mg==null||!mg.matches("[0-9]{1,32}"))
                 throw new IllegalArgumentException("请在游戏标签或所选环境填写有效mg_id和room_id");
             if(needPeer&&peer.isBlank())throw new IllegalArgumentException("取消准备需填写配合真人队长UID");
+            overrides.put("mg_id",mg);overrides.put("room_id",room);
             String body=batch.body();
             if(game.humanCount()!=null||game.aiCount()!=null||game.machineUid()!=null&&!game.machineUid().isBlank()){
                 int humans=game.humanCount()==null?1:game.humanCount();
@@ -159,26 +167,54 @@ public class VisibilityScenes {
                 }catch(java.io.IOException invalid){throw new IllegalArgumentException("批量加入玩家JSON不可读",invalid);}
             }
             AiPlayers.requireValidBodyCount(body);
-            var frozenBatch=copyRequest(batch,body,batch.asserts());
-            var frozenClear=copyRequest(clear,clear.body(),null);
+            var frozenBatch=copyRequest(batch,VisibilityRoster.pinTargets(body,mg,room,true),batch.asserts());
+            var frozenClear=copyRequest(clear,VisibilityRoster.pinTargets(clear.body(),mg,room,true),null);
             var clearEnvironment=PerfGameParameters.apply(runner.snapshotEnvironment(clear,selected.envId()),overrides,null);
             var startRequests=new ArrayList<Bound>();
             if(needSettle){
-                var start=api.getCase(selected.caseStart());
+                var start=selected.caseStart()==null?null:api.getCase(selected.caseStart());
                 if(start==null||start.expectCodeIsBlank())throw new IllegalArgumentException("请配置开始游戏请求和期望响应码");
-                startRequests.add(new Bound(copyRequest(start,start.body(),start.asserts()),
+                startRequests.add(new Bound(copyRequest(start,VisibilityRoster.pinTargets(start.body(),mg,room,true),start.asserts()),
                         PerfGameParameters.apply(runner.snapshotEnvironment(start,selected.envId()),overrides,null)));
             }
             return new Prepared(List.of(new Bound(frozenBatch,environment)),List.copyOf(startRequests),new Bound(frozenClear,clearEnvironment),null,
-                    Map.copyOf(overrides),peer,selected.groupId());
+                    Collections.unmodifiableMap(new LinkedHashMap<>(overrides)),peer,selected.groupId());
         }
     }
+    <T> T freezeTogether(java.util.function.Supplier<T> snapshot) {
+        synchronized(catalog==null ? this : catalog){return snapshot.get();}
+    }
+
     record Plans(Prepared scene,RoomPlan room){}
     Plans prepareAll(Game game,Setup setup,boolean needStart,boolean needPeer,boolean expanded,boolean needRunaway){
-        synchronized(catalog){var plan=prepare(game,setup,needStart,needPeer);return new Plans(plan,expanded?prepareRoom(plan,game,needRunaway):null);}
+        return prepareAll(game,setup,needStart,needPeer,expanded,needRunaway,false,false);
     }
-    record RoomPlan(Bound selfJoin,Bound others,Bound runaway,String selfUid,List<String> otherUids,String runawayUid){}
-    RoomPlan prepareRoom(Prepared plan,Game game,boolean needRunaway){
+    Plans prepareAll(Game game,Setup setup,boolean needStart,boolean needPeer,boolean expanded,boolean needRunaway,
+                     boolean needLeave,boolean needReady) {
+        if(catalog==null){
+            if(needLeave||needReady||expanded)throw new IllegalArgumentException("玩家接口动作需使用显隐专属用例组和环境");
+            return new Plans(prepare(game,setup,needStart,needPeer),null);
+        }
+        synchronized(catalog){
+            var plan=prepare(game,setup,needStart,needPeer);
+            return new Plans(plan,expanded?prepareRoom(plan,game,needRunaway,needLeave,needReady):null);
+        }
+    }
+    record RoomPlan(Bound selfJoin,Bound others,Bound runaway,String selfUid,List<String> otherUids,String runawayUid,
+                    Bound leave,Bound ready,Bound cancelReady,Bound seatJoin,Bound nonHostJoin){}
+    private Bound freezeAction(Long id,Prepared plan,String self, VisibilityDevice.PlayerAction action) {
+        ApiSpec spec=id==null?null:api.getCase(id);
+        if(spec==null||!spec.enabled()||!Objects.equals(spec.groupId(),plan.groupId())||spec.expectCodeIsBlank())
+            throw new IllegalArgumentException("请在显隐接口管理中为当前分组绑定"+action.label+"用例和期望响应码");
+        String type=spec.options()==null?null:spec.options().bodyType();
+        if(!"POST".equalsIgnoreCase(spec.method()) || type!=null && !type.isBlank() && !Set.of("JSON","RAW").contains(type.toUpperCase(Locale.ROOT)))
+            throw new IllegalArgumentException(action.label+"需使用 JSON 请求正文的 POST 模板");
+        String body=VisibilityRoster.pinTargets(spec.body(),plan.variables().get("mg_id"),plan.variables().get("room_id"),false);
+        body=VisibilityRoster.actionBody(body,self,action);
+        var env=runner.snapshotEnvironment(spec,plan.cleanup().environment().envId());
+        return new Bound(copyRequest(spec,body,spec.asserts()),PerfGameParameters.apply(env,plan.variables(),null));
+    }
+    private RoomPlan prepareRoom(Prepared plan,Game game,boolean needRunaway,boolean needLeave,boolean needReady){
         var batch=plan.prepare().getFirst();
         var split=VisibilityRoster.split(batch.spec().body(),game.machineUid(),game.runawayUid(),needRunaway);
         Bound escape=null;
@@ -188,14 +224,21 @@ public class VisibilityScenes {
                 ApiSpec spec=id==null?null:api.getCase(id);
                 if(spec==null||!spec.enabled()||!Objects.equals(spec.groupId(),plan.groupId())||spec.expectCodeIsBlank())
                     throw new IllegalArgumentException("请在显隐接口管理中为当前分组绑定逃跑用例和期望响应码");
-                String body=VisibilityRoster.escapeBody(spec.body(),split.runawayUid());
+                String scoped=VisibilityRoster.pinTargets(spec.body(),plan.variables().get("mg_id"),plan.variables().get("room_id"),true);
+                String body=VisibilityRoster.escapeBody(scoped,split.runawayUid());
                 escape=new Bound(copyRequest(spec,body,spec.asserts()),PerfGameParameters.apply(runner.snapshotEnvironment(spec,plan.cleanup().environment().envId()),
                         plan.variables(),null));
             }
         }
+        var roles=catalog.selection();
         return new RoomPlan(new Bound(copyRequest(batch.spec(),split.selfBody(),batch.spec().asserts()),batch.environment()),
                 split.othersBody()==null?null:new Bound(copyRequest(batch.spec(),split.othersBody(),batch.spec().asserts()),batch.environment()),
-                escape,split.selfUid(),split.otherUids(),split.runawayUid());
+                escape,split.selfUid(),split.otherUids(),split.runawayUid(),
+                needLeave?freezeAction(roles.caseLeave(),plan,split.selfUid(),VisibilityDevice.PlayerAction.LEAVE):null,
+                needReady?freezeAction(roles.caseReady(),plan,split.selfUid(),VisibilityDevice.PlayerAction.READY):null,
+                needReady?freezeAction(roles.caseCancelReady(),plan,split.selfUid(),VisibilityDevice.PlayerAction.CANCEL_READY):null,
+                needLeave?new Bound(copyRequest(batch.spec(),VisibilityRoster.unreadySelf(split.selfBody(),split.selfUid()),batch.spec().asserts()),batch.environment()):null,
+                needReady?new Bound(copyRequest(batch.spec(),VisibilityRoster.unreadySelf(batch.spec().body(),split.selfUid()),batch.spec().asserts()),batch.environment()):null);
     }
     private static ApiSpec copyRequest(ApiSpec spec,String body,String asserts){
         return new ApiSpec(spec.id(),spec.name(),spec.method(),spec.url(),spec.headers(),body,spec.note(),
@@ -210,9 +253,12 @@ public class VisibilityScenes {
         return new Bound(spec,runner.snapshotEnvironment(spec,env));
     }
     record Step(Long caseId,String name,Integer httpStatus,String code,String verdict,Long elapsedMs,int timeoutMs,String reason,String error,int attempt,boolean retryPlanned){}
-    static boolean retryableHandshake(ApiExec result){
+    static boolean retryableBeforePublication(ApiExec result){
         if(!ApiExec.ERROR.equals(result.verdict())||result.httpStatus()!=null||result.metadata()==null)return false;
-        try{return new com.fasterxml.jackson.databind.ObjectMapper().readTree(result.metadata()).path("retryableTlsHandshake").asBoolean(false);}
+        try{
+            var meta=new com.fasterxml.jackson.databind.ObjectMapper().readTree(result.metadata());
+            return meta!=null&&(meta.path("retryableTlsHandshake").booleanValue() || meta.path("retryableConnectFailure").booleanValue());
+        }
         catch(java.io.IOException invalid){return false;}
     }
     void send(List<Bound> chain,Prepared plan,Runnable check,Consumer<String> progress){
@@ -225,11 +271,11 @@ public class VisibilityScenes {
           for(int attempt=1;attempt<=2;attempt++){
             check.run();progress.accept("执行场景用例："+bound.spec().displayName());
             var result=runner.executeSceneWithEnvironment(bound.spec(),bound.environment(),plan.variables(),null,0,n);
-            boolean retry=attempt==1&&retryableHandshake(result);
+            boolean retry=attempt==1&&retryableBeforePublication(result);
             receipt.accept(new Step(bound.spec().id(),bound.spec().displayName(),result.httpStatus(),result.respCode(),result.verdict(),
                     result.elapsedMs(),bound.spec().timeoutOrDefault(),result.reason(),result.error(),attempt,retry));
             if(retry){
-                progress.accept("TLS握手中断，业务请求尚未发送，重新连接一次："+bound.spec().displayName());check.run();
+                progress.accept("连接建立失败，业务请求正文尚未发布，重新连接一次："+bound.spec().displayName());check.run();
                 try{Thread.sleep(350);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IllegalStateException("操作已中断",interrupted);}
                 continue;
             }

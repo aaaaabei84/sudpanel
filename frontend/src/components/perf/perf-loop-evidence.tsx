@@ -63,7 +63,7 @@ export function PerfLoopEvidence({ loopId, onClose }: { loopId: number | null; o
   return <Dialog open={loopId != null} onOpenChange={open => { if (!open) onClose() }}>
     <DialogContent className="flex max-h-[90vh] flex-col overflow-hidden sm:max-w-5xl" data-testid="perf-evidence-dialog">
       <DialogHeader><DialogTitle>本圈接口步骤与清房结果</DialogTitle></DialogHeader>
-      <p className="text-xs text-muted-foreground">本机取证保留实际请求、鉴权和业务数据，请核对后分享。本窗为本机原始报文；分享请使用页面上的脱敏报告或 ZIP。</p>
+      <p className="text-xs text-muted-foreground">原始报文可能含凭据和业务数据。报告及分享 ZIP 使用脱敏内容。</p>
       <div className="flex items-center gap-2 text-xs"><Button type="button" variant="outline" size="sm" onClick={() => setRefresh(value => value + 1)} disabled={loading}>刷新记录</Button><span>按真实执行顺序展示，重试会保留多次记录。</span></div>
       {loading && <p role="status" className="text-sm">读取接口步骤…</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -72,7 +72,7 @@ export function PerfLoopEvidence({ loopId, onClose }: { loopId: number | null; o
           <div className="flex flex-wrap items-center gap-2"><span className="font-medium">结束游戏／清房</span><Badge variant={evidence.cleanup.status === 'FAILED' ? 'destructive' : 'outline'}>{evidence.cleanup.status === 'SUCCESS' ? '均已通过' : evidence.cleanup.status === 'FAILED' ? '未全部成功' : '未记录'}</Badge></div>
           {evidence.cleanup.reason && <p className="mt-1 break-words text-xs text-muted-foreground">{evidence.cleanup.reason}</p>}
           {evidence.cleanup.evidenceMissing === true && <p role="status" className="mt-1 text-xs text-amber-700 dark:text-amber-400">本圈曾发生证据写入失败，以下记录可能缺步骤；业务执行结果未因此改判。</p>}
-          <p className="mt-1 text-xs text-muted-foreground">清理结论独立于采样是否有效。未记录时无法证明已清房；进程中断且未写入的取证失败也无法在重启后完整还原。</p>
+          <p className="mt-1 text-xs text-muted-foreground">清理结果单独记录。缺少记录时，房间状态未知。</p>
         </div>
         {!evidence.recorded && <p className="text-sm text-muted-foreground">本圈没有接口取证记录，可能是旧记录、未执行对应步骤或存证失败。</p>}
         {evidence.steps.length > 0 && <div className="grid min-w-0 gap-3 md:grid-cols-[220px_minmax(0,1fr)]">

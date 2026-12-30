@@ -20,12 +20,35 @@ public abstract class ModuleApiCatalog {
     private final List<String> roleKeys, roleNames;
     private final Set<Integer> requiredRoles, allowedRoles;
 
-    public record Selection(Long groupId,Long envId,Long caseBatch,Long caseStart,Long caseEnd,Long caseClear,Long caseRunaway) {
-        public Selection(Long groupId,Long envId,Long batch,Long start,Long end,Long clear){this(groupId,envId,batch,start,end,clear,null);}
-        public List<Long> ids(){return Arrays.asList(caseBatch,caseStart,caseEnd,caseClear,caseRunaway);}
+    private static final List<String> ROLE_COLUMNS = List.of("case_batch","case_start","case_end","case_clear",
+            "case_runaway","case_leave","case_ready","case_cancel_ready");
+    private final List<String> bindingColumns;
+
+    public record Binding(Long caseBatch, Long caseStart, Long caseEnd, Long caseClear, Long caseRunaway,
+                          Long caseLeave, Long caseReady, Long caseCancelReady) {
+        public Binding(Long batch, Long start, Long end, Long clear) { this(batch,start,end,clear,null); }
+        public Binding(Long batch, Long start, Long end, Long clear, Long runaway) {
+            this(batch,start,end,clear,runaway,null,null,null);
+        }
+        List<Long> ids() { return Arrays.asList(caseBatch,caseStart,caseEnd,caseClear,caseRunaway,caseLeave,caseReady,caseCancelReady); }
     }
-    public record Binding(Long caseBatch,Long caseStart,Long caseEnd,Long caseClear,Long caseRunaway) {
-        public Binding(Long batch,Long start,Long end,Long clear){this(batch,start,end,clear,null);}
+    public record Selection(Long groupId, Long envId, Long caseBatch, Long caseStart, Long caseEnd, Long caseClear,
+                            Long caseRunaway, Long caseLeave, Long caseReady, Long caseCancelReady) {
+        public Selection(Long group,Long env,Long batch,Long start,Long end,Long clear) {
+            this(group,env,batch,start,end,clear,null);
+        }
+        public Selection(Long group,Long env,Long batch,Long start,Long end,Long clear,Long runaway) {
+            this(group,env,batch,start,end,clear,runaway,null,null,null);
+        }
+        private Selection(Long group,Long env,Binding b) {
+            this(group,env,b.caseBatch(),b.caseStart(),b.caseEnd(),b.caseClear(),b.caseRunaway(),b.caseLeave(),b.caseReady(),b.caseCancelReady());
+        }
+        Binding binding() { return new Binding(caseBatch,caseStart,caseEnd,caseClear,caseRunaway,caseLeave,caseReady,caseCancelReady); }
+        public List<Long> ids() { return binding().ids(); }
+    }
+    private static Binding fromIds(List<Long> ids) {
+        Long[] v=Arrays.copyOf(ids.toArray(Long[]::new),ROLE_COLUMNS.size());
+        return new Binding(v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]);
     }
     public record GroupInput(String name, Long envId) {}
     public record EnvInput(String name, Long groupId, Boolean strictVariables,
@@ -39,10 +62,11 @@ public abstract class ModuleApiCatalog {
     protected ModuleApiCatalog(JdbcTemplate db,PerfRepository settings,AppProperties props,String proxy,
                                String scope,String label,List<String> roleKeys,List<String> roleNames,
                                Set<Integer> requiredRoles,Set<Integer> optionalRoles) {
-        if (!Set.of("perf", "visibility").contains(scope) || !Set.of(4,5).contains(roleKeys.size()) || roleNames.size()!=roleKeys.size())
+        if (!Set.of("perf", "visibility").contains(scope) || (scope.equals("perf") ? roleKeys.size()!=4 : roleKeys.size()!=8) || roleNames.size()!=roleKeys.size())
             throw new IllegalArgumentException("接口目录作用域无效");
         this.db=db; this.perf=settings; this.scope=scope; this.label=label;
         this.groupKey=scope+"_interface_group"; this.environmentKey=scope+"_interface_env";
+        this.bindingColumns=ROLE_COLUMNS.subList(0,Math.max(5,roleKeys.size()));
         this.roleKeys=List.copyOf(roleKeys); this.roleNames=List.copyOf(roleNames); this.requiredRoles=Set.copyOf(requiredRoles);
         var allowed=new HashSet<>(requiredRoles);allowed.addAll(optionalRoles);this.allowedRoles=Set.copyOf(allowed);
         tx=new TransactionTemplate(new DataSourceTransactionManager(Objects.requireNonNull(db.getDataSource())));
@@ -56,8 +80,9 @@ public abstract class ModuleApiCatalog {
         db.execute("CREATE TABLE IF NOT EXISTS "+scope+"_interface_env_group(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)");
         db.execute("CREATE TABLE IF NOT EXISTS "+scope+"_interface_env_membership(env_id INTEGER PRIMARY KEY,group_id INTEGER)");
         db.execute("CREATE TABLE IF NOT EXISTS "+scope+"_interface_group_binding(group_id INTEGER PRIMARY KEY,case_batch INTEGER,case_start INTEGER,case_end INTEGER,case_clear INTEGER)");
-        if(db.queryForList("PRAGMA table_info("+scope+"_interface_group_binding)").stream().noneMatch(r->"case_runaway".equals(r.get("name"))))
-            db.execute("ALTER TABLE "+scope+"_interface_group_binding ADD COLUMN case_runaway INTEGER");
+        var existingColumns=db.queryForList("PRAGMA table_info("+scope+"_interface_group_binding)").stream().map(row->row.get("name")).toList();
+        for(String column:bindingColumns) if(!existingColumns.contains(column))
+            db.execute("ALTER TABLE "+scope+"_interface_group_binding ADD COLUMN "+column+" INTEGER");
     }
     private void requireExistingKey() {
         Path key = new ApiPlanVault(db).keyFile();
@@ -85,8 +110,8 @@ public abstract class ModuleApiCatalog {
     public synchronized Long selectedGroupId() { return id(perf.getSetting(groupKey)); }
     public synchronized Long selectedEnvironmentId() { return id(perf.getSetting(environmentKey)); }
     public synchronized Selection selection() {
-        return new Selection(selectedGroupId(), selectedEnvironmentId(), id(perf.getSetting(roleKeys.get(0))),
-                id(perf.getSetting(roleKeys.get(1))), id(perf.getSetting(roleKeys.get(2))), id(perf.getSetting(roleKeys.get(3))),roleKeys.size()>4?id(perf.getSetting(roleKeys.get(4))):null);
+        Binding bound=fromIds(roleKeys.stream().map(key->id(perf.getSetting(key))).toList());
+        return new Selection(selectedGroupId(),selectedEnvironmentId(),bound);
     }
     public synchronized void validateSelection() { validate(selection(), true); }
     private void validate(Selection input, boolean complete) {
@@ -108,25 +133,25 @@ public abstract class ModuleApiCatalog {
         }
     }
     private Selection groupSelection(long group, Long environment) {
-        var found = db.queryForList("SELECT case_batch,case_start,case_end,case_clear,case_runaway FROM " + scope + "_interface_group_binding WHERE group_id=?", group);
+        var found = db.queryForList("SELECT "+String.join(",",bindingColumns)+" FROM " + scope + "_interface_group_binding WHERE group_id=?", group);
         List<Long> values = new ArrayList<>();
         List<ApiSpec> candidates = repository.listCases().stream().filter(c -> Objects.equals(c.groupId(), group) && c.enabled()).toList();
         if (found.isEmpty()) for (int i = 0; i < roleNames.size(); i++) values.add(allowedRoles.contains(i) ? unique(candidates, roleNames.get(i)) : null);
-        else for (String key : List.of("case_batch", "case_start", "case_end", "case_clear","case_runaway")) {
+        else for (String key : bindingColumns) {
             Object value = found.getFirst().get(key);
             Long selected = value instanceof Number number ? number.longValue() : null;
             values.add(candidates.stream().anyMatch(c -> Objects.equals(c.id(), selected)) ? selected : null);
         }
-        return new Selection(group, environment, values.get(0), values.get(1), values.get(2), values.get(3),values.size()>4?values.get(4):null);
+        return new Selection(group,environment,fromIds(values));
     }
     public synchronized Binding binding(long groupId) {
         if (repository.getCaseGroup(groupId) == null) throw new IllegalArgumentException(label + "用例组不存在");
         Selection selected = groupSelection(groupId, selectedEnvironmentId());
-        return new Binding(selected.caseBatch(), selected.caseStart(), selected.caseEnd(), selected.caseClear(),selected.caseRunaway());
+        return selected.binding();
     }
     public synchronized Binding saveBinding(long groupId, Binding input) {
         if (input == null) throw new IllegalArgumentException("缺少用例组绑定");
-        Selection bound = new Selection(groupId, null, input.caseBatch(), input.caseStart(), input.caseEnd(), input.caseClear(),input.caseRunaway());
+        Selection bound = new Selection(groupId,null,input);
         validate(bound, false);
         tx.executeWithoutResult(status -> {
             writeBinding(bound);
@@ -136,9 +161,11 @@ public abstract class ModuleApiCatalog {
         return binding(groupId);
     }
     protected void writeBinding(Selection selection) {
-        db.update("INSERT INTO " + scope + "_interface_group_binding(group_id,case_batch,case_start,case_end,case_clear,case_runaway) VALUES(?,?,?,?,?,?) "
-                + "ON CONFLICT(group_id) DO UPDATE SET case_batch=excluded.case_batch,case_start=excluded.case_start,case_end=excluded.case_end,case_clear=excluded.case_clear,case_runaway=excluded.case_runaway",
-                selection.groupId(), selection.caseBatch(), selection.caseStart(), selection.caseEnd(), selection.caseClear(),selection.caseRunaway());
+        var args=new ArrayList<Long>(); args.add(selection.groupId());
+        args.addAll(selection.ids().subList(0,bindingColumns.size()));
+        String updates=String.join(",",bindingColumns.stream().map(col->col+"=excluded."+col).toList());
+        db.update("INSERT INTO "+scope+"_interface_group_binding(group_id,"+String.join(",",bindingColumns)+") VALUES("
+                +String.join(",",Collections.nCopies(args.size(),"?"))+") ON CONFLICT(group_id) DO UPDATE SET "+updates,args.toArray());
     }
     public synchronized Map<String,Object> select(Selection input) {
         if (input == null) throw new IllegalArgumentException("缺少" + label + "接口选择");
@@ -251,7 +278,7 @@ public abstract class ModuleApiCatalog {
         });
     }
     private void unlinkCase(long caseId) {
-        for (String column : List.of("case_batch", "case_start", "case_end", "case_clear","case_runaway"))
+        for (String column : bindingColumns)
             db.update("UPDATE " + scope + "_interface_group_binding SET " + column + "=NULL WHERE " + column + "=?", caseId);
         for (String key : roleKeys) if (Objects.equals(id(perf.getSetting(key)), caseId)) perf.putSetting(key, "");
     }

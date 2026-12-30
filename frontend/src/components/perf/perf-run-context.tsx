@@ -48,25 +48,25 @@ export function PerfRunContext({ runId, gameId }: { runId: number; gameId: numbe
         {data && <>
           <section data-testid="perf-conditions"><h3 className="font-medium">冻结可比条件 · {data.conditions.state}</h3><p>{data.conditions.message}</p>
             <p>型号 {data.conditions.model ?? '未知'} · 应用 {data.conditions.appVersion ?? '未知'} · ROM {data.conditions.romRelease ?? '未知'} · 模式 {data.conditions.mode ?? '未知'} · 时长 {data.conditions.sampleSeconds ?? '未知'} 秒 · 间隔 {data.conditions.sampleIntervalMs ?? '未知'} ms</p>
-            <p className="text-muted-foreground">旧来源不按当前配置补造；设备、名单仅在本机作一致性比较，不显示真实身份。续跑条件混合不能当同条件趋势。</p>
+            <p className="text-muted-foreground">设备和名单在本机比对，来源未知或条件混合的圈单列。</p>
           </section>
           <section data-testid="perf-timeline"><h3 className="font-medium">恢复时间线 · {data.timeline.total ?? 0} 条</h3>
-            {data.timeline.state === 'NOT_RECORDED' && <p>旧运行没有时间线，不能据此认为未发生等待或恢复。</p>}
+            {data.timeline.state === 'NOT_RECORDED' && <p>旧运行缺少时间线。</p>}
             {data.timeline.truncated && <p role="status">仅显示前 1000 条；完整备份仍保留其余事件。</p>}
             {data.timeline.limitReached && <p role="alert">事件达到 10000 条记录上限，后续恢复证据可能缺失。</p>}
-            <p className="text-muted-foreground">停止不会自动复活；续跑必须手动确认。顺序以存储序号为准，时间为 UTC，耗时取单调时钟。</p>
+            <p className="text-muted-foreground">续跑需手动启动。事件按记录顺序排列，时间为 UTC。</p>
             <div className="max-h-56 overflow-auto"><table className="w-full text-left"><thead><tr><th>时间</th><th>阶段/圈次</th><th>事件与原因</th><th>耗时</th></tr></thead><tbody>{(data.timeline.items ?? []).map(event => <tr key={event.sequence} className="border-t"><td>{event.createdAt}</td><td>{event.stage} · 游戏序号 {event.gameOrdinal ?? '—'} / 圈 {event.loopNo ?? '—'}</td><td>{TYPE[event.type] ?? event.type} · {REASON[event.reason] ?? event.reason}</td><td>{event.durationMs == null ? '未记录' : `${event.durationMs} ms`}</td></tr>)}</tbody></table></div>
           </section>
           <section data-testid="perf-comparable-trend"><h3 className="font-medium">同游戏跨运行趋势</h3><label className="flex items-center gap-2"><input type="checkbox" checked={onlyComparable} onChange={event => setOnlyComparable(event.target.checked)} aria-label="只看可比条件的运行" />只看可比条件的运行</label>
             {gameId == null ? <p>先选择游戏，再读取跨运行趋势。</p> : <><p>{data.trend?.message}</p><p>本页最多取最近 100 个有有效圈的运行；排除 {data.trend?.excluded ?? 0} 个未知或不同条件。</p>
               <TrendPlot items={data.trend?.items ?? []} onlyComparable={onlyComparable} />
               <table className="w-full text-left"><thead><tr><th>运行</th><th>有效圈</th><th>PSS 均值 KiB</th><th>CPU 单核 %</th><th>可比性/差异</th></tr></thead><tbody>{(data.trend?.items ?? []).map(item => <tr key={item.id} className="border-t"><td>#{item.id}</td><td>{item.okLoops}</td><td>{metric(item.pssAvgKb)}</td><td>{metric(item.cpuAvg)}</td><td>{item.comparable ? '条件一致' : `${item.conditionsState} · ${item.differences.map(key => FIELDS[key] ?? key).join('、') || '来源未知'}`}</td></tr>)}</tbody></table>
-              {!data.trend?.items?.length && <p>没有可确认同条件的运行；不会把未知条件当一致。</p>}</>}
+              {!data.trend?.items?.length && <p>暂无可确认同条件的运行。</p>}</>}
           </section>
         </>}
-        <section className="space-y-2 rounded border p-3"><h3 className="font-medium">统一证据 ZIP</h3><p>默认包含清单、圈摘要、时间线、有限脱敏日志、报文摘要与 SHA256；截图仅记哈希和缺失/排除原因，不含原始报文或业务身份。</p>
+        <section className="space-y-2 rounded border p-3"><h3 className="font-medium">统一证据 ZIP</h3><p>分享包含圈摘要、时间线、脱敏日志、报文摘要与文件哈希。截图仅列哈希及缺失原因。</p>
           <label className="flex items-center gap-2"><input type="checkbox" checked={privateFiles} onChange={event => setPrivateFiles(event.target.checked)} aria-label="包含私密原始截图和日志" />包含原始截图与有限日志（私密，仅本机）</label>
-          {privateFiles && <p role="alert">此包可能含账号、身份和凭据，不是脱敏分享包。仅在本机下载，转交前须人工检查。</p>}
+          {privateFiles && <p role="alert">私密包可能含账号、身份及凭据。</p>}
           <a href={zip} className="text-primary underline" data-testid="perf-evidence-package">{privateFiles ? '下载私密本机证据包' : '下载默认脱敏证据包'}</a>
         </section>
       </div>
@@ -94,8 +94,8 @@ export function PerfCoordinateProfile({ device, groupId, mode, disabled }: { dev
     <Dialog open={open} onOpenChange={value => { if (!busy) setOpen(value) }}><DialogContent className="sm:max-w-xl" data-testid="perf-coordinate-profile-dialog" showCloseButton={!busy}><DialogHeader><DialogTitle>坐标布局来源</DialogTitle></DialogHeader>
       <p className="text-xs">{mode === 'EARLY_SETTLE' ? '异常时序使用前会再次核对型号、有效尺寸与旋转；来源未知或失配禁止使用旧坐标。' : '当前模式由接口驱动，不增加坐标标定启动门槛；大厅优先使用当前控件树。'}</p>
       {error && <p role="alert">{error}</p>}{data && <p className="text-xs">{data.state} · {data.message}<br />当前：{data.current?.model ?? '未知型号'} / {data.current?.width ?? '?'} × {data.current?.height ?? '?'} / 旋转 {data.current?.rotation ?? '?'}</p>}
-      <p className="text-xs">分组旧布局需重新标定，不能通过确认固定坐标代替。以下仅认可本机固定坐标配置。</p>
-      <label className="flex items-center gap-2 text-xs"><input type="checkbox" disabled={busy || !data} checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />我已在当前设备、尺寸与方向现场核对固定坐标</label>
+      <p className="text-xs">分组布局已过期，需重新标定。以下确认只适用于本机固定坐标。</p>
+      <label className="flex items-center gap-2 text-xs"><input type="checkbox" disabled={busy || !data} checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />已核对当前设备、尺寸、方向及固定坐标</label>
       <Button type="button" disabled={!confirmed || busy || !data} onClick={() => void bind()} data-testid="perf-coordinate-bind">{busy ? '保存中…' : '确认固定坐标来源'}</Button>
     </DialogContent></Dialog></>
 }

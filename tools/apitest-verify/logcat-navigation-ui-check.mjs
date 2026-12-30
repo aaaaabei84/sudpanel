@@ -73,7 +73,7 @@ const state = () => ev(`(() => {
     latest: sc.textContent.match(/LIVE-I-KEEP-(\\d+)/g)?.at(-1),
     dropKeyword: sc.textContent.includes('NAV_DROP'),
     dropLevel: sc.textContent.includes('D-KEEP'),
-    offlineHint: text.includes('MOCK_DEVICE_OFFLINE'),
+    offlineHint: text.includes('等待设备重新连接'),
     top: sc.scrollTop, height: sc.scrollHeight, client: sc.clientHeight,
   }
 })()`)
@@ -286,32 +286,23 @@ try {
   check('慢请求全程最大在途数为一且锚点连续', f.maxInFlight === 1 && f.invalidAnchors === 0, f)
   check('慢请求场景未发送真实写操作', f.operations.length === 0, f.operations)
 
-  // 后台真实会遇到断线信号：停止后不能因回到页面而自动重启。
+  // 同机短暂离线时保留采集意图和已有证据，恢复后继续使用原游标。
   await enter()
   await openLogcat()
   await start()
   const online = await state()
   await navigate('性能测试')
   await ev('window.logcatNavigationFixture.offline = true')
-  await sleep(480)
-  const offline = await fixture()
-  await sleep(300)
-  f = await fixture()
-  check('后台设备断线被现有监听会话识别', offline.offlineResponses === 1, offline)
-  check('后台断线后不再重复采集', f.requests === offline.requests, { before: offline.requests, after: f.requests })
+  await waitFor('window.logcatNavigationFixture.offlineResponses >= 1')
   await openLogcat()
-  await sleep(120)
   s = await state()
-  f = await fixture()
-  check('断线后返回显示停止与断线原因', s.stopped && s.offlineHint, s)
-  check('断线停止保留已收集日志', s.initial && s.count >= online.count, { before: online.count, after: s.count })
-  check('返回断线页面不会擅自重启采集', f.requests === offline.requests, { before: offline.requests, after: f.requests })
+  check('返回页面仍保留监听、断线状态及历史', s.listening && s.offlineHint && s.initial && s.count >= online.count, s)
+  const beforeRecovery = s.count
   await ev('window.logcatNavigationFixture.offline = false')
-  await clickText('开始监听')
-  await sleep(280)
+  await waitFor(`Number(document.querySelector('[data-testid=logcat-total-count]').textContent) > ${beforeRecovery}`)
   s = await state()
   f = await fixture()
-  check('设备恢复后允许手动继续原缓存和锚点', s.listening && s.initial && s.count > online.count && f.invalidAnchors === 0, { s, f })
+  check('同机恢复自动接续，只有一个在途读取且锚点连续', s.listening && s.initial && f.maxInFlight === 1 && f.invalidAnchors === 0, {s, f})
   check('断线恢复场景没有真实写操作', f.operations.length === 0, f.operations)
 } finally {
   if (scriptId) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptId })

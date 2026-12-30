@@ -24,6 +24,7 @@ import type {
   Direction,
   LogcatKeyword,
   LogcatTail,
+  LogcatCursor,
   PerfButtonGroup,
   PerfCalibrateResult,
   PerfOptions,
@@ -110,8 +111,8 @@ export const api = {
    * <p>把本地缓冲的最后一行原样带回去当锚点，后端只返回它之后的新行。
    * 锚点失效时后端会回 `reset=true` 并给出整段，调用方必须**替换**缓冲。
    */
-  logcatTail: (serial: string, anchor: string | null) =>
-    req<LogcatTail>('/api/logcat/tail', jsonInit('POST', { serial, anchor })),
+  logcatTail: (serial: string, cursor: LogcatCursor) =>
+    req<LogcatTail>('/api/logcat/tail', jsonInit('POST', { serial, ...cursor })),
 
   /** 上报查询：清空设备的 logcat 缓冲。 */
   logcatClear: (serial: string) =>

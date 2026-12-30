@@ -105,7 +105,7 @@ final class AdbProcessRunner {
         if (process.isAlive()) process.destroyForcibly();
     }
 
-    private static final class Drain {
+    static final class Drain {
         private final InputStream input;
         private final Process process;
         private volatile boolean stop;
@@ -124,6 +124,9 @@ final class AdbProcessRunner {
                 try (input) {
                     byte[] buffer = new byte[8192];
                     while (!stop) {
+                        // 先看进程、后看管道：只有在已确认退出之后读到空管道才结束。
+                        // 若反过来，子进程可能在两次观察间输出最后一段并退出；不能阻塞等继承管道的子孙 EOF。
+                        boolean exited = !process.isAlive();
                         int available = input.available();
                         if (available > 0) {
                             int length = input.read(buffer, 0, Math.min(buffer.length, available));
@@ -133,7 +136,7 @@ final class AdbProcessRunner {
                                 if (retained > 0) output.write(buffer, 0, retained);
                                 if (retained < length) limitExceeded = true;
                             }
-                        } else if (!process.isAlive()) {
+                        } else if (exited) {
                             break;
                         } else {
                             Thread.sleep(5);

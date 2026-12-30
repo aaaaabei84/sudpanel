@@ -40,6 +40,7 @@ final class VisibilityDevice {
     private BigDecimal lastWall,lastUptime;private String boot;
     private BigDecimal entryStart;
     private String process;
+    private BigDecimal processSeenUptime;
     private final String remote="/sdcard/sudpanel-visibility.xml";
     private static final int CONFIG_PAGE_LIMIT=65;
     // 只记本 driver 已实测的标题布局和滚动步数；不跨操作保存 XML 或点击坐标。
@@ -68,13 +69,64 @@ final class VisibilityDevice {
         BigDecimal wall=new BigDecimal(parts[0]),up=new BigDecimal(parts[1].split("\\s+")[0]);String currentBoot=parts[2];
         if(lastWall!=null&&(!Objects.equals(boot,currentBoot)||wall.compareTo(lastWall)<0||up.compareTo(lastUptime)<0||wall.subtract(lastWall).subtract(up.subtract(lastUptime)).abs().compareTo(new BigDecimal("0.5"))>0))throw new IllegalStateException("设备重启或时钟跳变，本轮证据时间不可确认");
         lastWall=wall;lastUptime=up;boot=currentBoot;return wall;}
-    String logs(){clock();String pid=raw("-s",serial,"shell","pidof",profile.packageName).strip();if(!pid.matches("[1-9]\\d*"))throw new IllegalStateException("目标应用进程缺失或不唯一");if(process!=null&&!process.equals(pid))throw new IllegalStateException("应用进程已重启，停止沿用当前日志证据");process=pid;
+    String logs(){clock();String pid=targetPid();
         String s=raw("-s",serial,"logcat","-d","--pid",pid,"-v","epoch","-v","usec");BigDecimal end=clock();if(s.length()>8*1024*1024)throw new IllegalStateException("目标应用日志超限，不能证明完整配置");for(var line:VisibilityEvidence.lines(s,BigDecimal.ZERO))if(line.time().compareTo(end)>0)throw new IllegalStateException("日志含晚于设备读取时刻的记录，时间范围不可确认");return s;}
+
+    private List<String> queryPids() {
+        check.run();commandCount++;
+        var result=adb.raw(List.of("-s",serial,"shell","pidof",profile.packageName));
+        if(result==null)throw new IllegalStateException("读取目标应用 PID 失败：设备命令无返回");
+        String out=Objects.toString(result.out(),"").strip();
+        String err=Objects.toString(result.err(),"").strip();
+        if(result.exitCode()==1 && out.isEmpty() && err.isEmpty())return List.of();
+        if(!result.ok())throw new IllegalStateException("读取目标应用 PID 的设备命令失败（退出码 "+result.exitCode()+"）");
+        if(out.isEmpty())return List.of();
+        if(out.matches("[1-9]\\d*(?:\\s+[1-9]\\d*)*"))return List.of(out.split("\\s+"));
+        throw new IllegalStateException("目标应用 PID 输出格式异常，未采用部分结果");
+    }
+
+    private String targetPid() {
+        var candidates=queryPids();
+        boolean recheck=candidates.size()!=1;
+        boolean sawMultiple=candidates.size()>1;
+        if(recheck && process==null)
+            throw new IllegalStateException(sawMultiple?"目标应用同时返回多个 PID，本轮尚未绑定进程":"未找到目标应用 PID，本轮尚未绑定进程");
+        for(int i=0;candidates.size()!=1 && i<2;i++){
+            pause(120);candidates=queryPids();
+            sawMultiple|=candidates.size()>1;
+        }
+        if(candidates.size()!=1)
+            throw new IllegalStateException(sawMultiple?"目标应用返回多个 PID，复核后仍无唯一进程":"目标应用 PID 连续三次为空，本轮日志进程不可用");
+        String pid=candidates.getFirst();
+        if(process!=null && !process.equals(pid))throw new IllegalStateException("目标应用 PID 已更换，停止沿用当前日志证据");
+        if(recheck){
+            clock();
+            if(!targetFocused())throw new IllegalStateException("重新读到 PID，但目标应用已不在前台，停止采集");
+            String proof=raw("-s",serial,"shell","cat /proc/"+pid+"/stat && getconf CLK_TCK");
+            if(!existedBeforeBinding(proof,pid,processSeenUptime))
+                throw new IllegalStateException("重新读到 PID，但无法证明仍是本轮原进程，停止采集");
+        }
+        if(process==null){process=pid;processSeenUptime=lastUptime;}
+        return pid;
+    }
+
+    /** Linux proc stat 第22项为自开机以来的启动 ticks。同一个数字 PID 仍可能已复用。 */
+    static boolean existedBeforeBinding(String proof,String pid,BigDecimal firstUptime) {
+        if(proof==null || firstUptime==null)return false;
+        String[] lines=proof.strip().split("\\R");
+        if(lines.length!=2 || !lines[0].startsWith(pid+" (") || !lines[1].matches("[1-9]\\d{0,5}"))return false;
+        int end=lines[0].lastIndexOf(')');
+        if(end<0)return false;
+        String[] fields=lines[0].substring(end+1).strip().split("\\s+");
+        if(fields.length<=19 || !fields[19].matches("[1-9]\\d{0,18}"))return false;
+        return new BigDecimal(fields[19]).compareTo(firstUptime.multiply(new BigDecimal(lines[1])))<0;
+    }
     BufferedImage screen(Path path) {
         check.run();commandCount++;if(!adb.screencap(serial,path.toString()))throw new IllegalStateException("截图失败");
         try{BufferedImage im=ImageIO.read(path.toFile());if(im==null||im.getWidth()!=profile.width||im.getHeight()!=profile.height)throw new IllegalStateException("设备尺寸或方向与本机标定不一致，已停止点击");return im;}catch(IOException e){throw new IllegalStateException("截图不可读",e);}
     }
-    void foreground(){String window=raw("-s",serial,"shell","dumpsys","window");boolean focused=window.lines().anyMatch(l->l.contains("mCurrentFocus=")&&l.contains(profile.packageName+"/"));if(!focused)throw new IllegalStateException("应用不在前台或有系统窗口覆盖，已停止坐标点击");}
+    private boolean targetFocused(){return raw("-s",serial,"shell","dumpsys","window").lines().anyMatch(l->l.contains("mCurrentFocus=")&&l.contains(profile.packageName+"/"));}
+    void foreground(){if(!targetFocused())throw new IllegalStateException("应用不在前台或有系统窗口覆盖，已停止坐标点击");}
     void role(String name){role(name,null);}
     void role(String name,String next){check.run();foreground();
         if(profile.calibrationLayout()!=null&&!profile.calibrationLayout().matches(com.sudpanel.perf.PerfDeviceLayout.read(adb,serial)))
@@ -236,8 +288,25 @@ final class VisibilityDevice {
         throw new IllegalStateException("未找到全部显隐开关，已停止；缺少 "+fields.stream().filter(f->!done.contains(f)).toList());
     }
     BigDecimal enter() {
-        Document d=listPage();
-        for(int i=0;i<35;i++){Element e=exact(d,profile.entryText);if(e!=null){BigDecimal t=clock();entryStart=t;navigate(e,"GAME");return t;}if(i<34){scroll(i>=18);d=dump();}}
+        Document page = listPage();
+        for (boolean down : new boolean[]{false, true}) {
+            String previous = null;
+            int repeats = 0;
+            for (int swipes = 0; swipes <= 65; swipes++) {
+                Element entry = exact(page, profile.entryText());
+                if (entry != null) {
+                    entryStart = clock();
+                    navigate(entry, "GAME");
+                    return entryStart;
+                }
+                String visible = layout(page);
+                repeats = visible.equals(previous) ? repeats + 1 : 0;
+                if (repeats >= 2 || swipes == 65) break;
+                previous = visible;
+                scroll(down);
+                page = dump();
+            }
+        }
         throw new IllegalStateException("游戏列表未找到精确名称："+profile.entryText);
     }
     VisibilityEvidence.Config waitConfig(BigDecimal start) {
@@ -246,67 +315,42 @@ final class VisibilityDevice {
         throw new IllegalStateException("未取得本轮完整配置和加载完成日志");
     }
     void scene(String scene,String pid) {
-        if(scene.equals("JOINED")||scene.equals("READY")){actionEvent("join",pid,"mg_common_player_in","isIn");}
-        if(scene.equals("READY")){actionEvent("ready",pid,"mg_common_player_ready","isReady");}
+        if(!scene.equals("LOBBY")&&!scene.equals("SETTINGS"))
+            throw new IllegalArgumentException("玩家状态必须通过显隐接口构造");
         hideDebug();
         if(scene.equals("SETTINGS")){role("settings");pause(1200);}
     }
-    /** 已加入时用宿主操作栏明确的准备按钮建立前置状态，游戏画布在RTL语言下可能左右互换。 */
-    static Element nativeReady(Document page,String pkg) {
-        Set<String> ready=Set.of("准备","Ready","جاهز"), leave=Set.of("退出游戏","Leave game","Leave Game","مغادرة");
-        Element found=null;
-        for(Element node:nodes(page)){
-            if(!pkg.equals(node.getAttribute("package")) || !"android.widget.Button".equals(node.getAttribute("class"))
-                    || !ready.contains(node.getAttribute("text")) || !(node.getParentNode() instanceof Element bar))continue;
-            boolean paired=false;
-            for(Node sibling=bar.getFirstChild();sibling!=null;sibling=sibling.getNextSibling())
-                if(sibling instanceof Element other && pkg.equals(other.getAttribute("package"))
-                        && "android.widget.Button".equals(other.getAttribute("class")) && leave.contains(other.getAttribute("text")))paired=true;
-            if(!paired)continue;
-            if(found!=null)throw new IllegalStateException("匹配到多个准备操作栏，未点击");
-            if(!"true".equals(node.getAttribute("enabled")) || !"true".equals(node.getAttribute("clickable")))
-                throw new IllegalStateException("当前准备控件还不可点");
-            found=node;
+
+    enum PlayerAction {
+        JOIN("入座","user_in_batch","mg_common_player_in","isIn",true),
+        LEAVE("退座","user_out","mg_common_player_in","isIn",false),
+        READY("准备","user_ready","mg_common_player_ready","isReady",true),
+        CANCEL_READY("取消准备","user_ready","mg_common_player_ready","isReady",false);
+
+        final String label, requestEvent, notification, flag;
+        final boolean expected;
+        PlayerAction(String label,String requestEvent,String notification,String flag,boolean expected) {
+            this.label=label;this.requestEvent=requestEvent;this.notification=notification;this.flag=flag;this.expected=expected;
         }
-        return found;
     }
-    static Element nativeJoin(Document page,String pkg,NativeControls controls){
-        if (controls == null) return null;
-        if(nodes(page).stream().noneMatch(n->controls.matches(n, pkg, controls.gameContainer())))return null;
-        var found=nodes(page).stream().filter(n->pkg.equals(n.getAttribute("package"))&&"android.widget.Button".equals(n.getAttribute("class"))
-                &&Set.of("加入游戏","Join Game","Join game").contains(n.getAttribute("text"))&&"true".equals(n.getAttribute("enabled"))&&"true".equals(n.getAttribute("clickable"))).toList();
-        if(found.size()>1)throw new IllegalStateException("匹配到多个加入按钮，未点击");
-        return found.isEmpty()?null:found.getFirst();
+
+    void requireSelfIdentity(String pid,String self) {
+        if(self==null||self.isBlank())throw new IllegalArgumentException("请在游戏标签填写本机玩家UID");
+        waitScene("本轮本机玩家身份",text -> matchesSelf(text,pid,self));
     }
-    private void actionEvent(String role,String pid,String event,String field) {
-        String self=VisibilityEvidence.selfId(logs(),entryStart,pid);if(self==null)throw new IllegalStateException("本轮缺少当前玩家身份，不能借其他玩家事件确认操作");
-        Element button="ready".equals(role)?nativeReady(dump(),profile.packageName):"join".equals(role)&&!profile.points.containsKey("join")?nativeJoin(dump(),profile.packageName,profile.nativeControls):null;
-        if(button!=null){
-            int[] b=bounds(button);
-            if(b[0]<0||b[1]<0||b[2]>profile.width||b[3]>profile.height||b[2]<=b[0]||b[3]<=b[1])
-                throw new IllegalStateException("准备控件不在当前可见屏幕");
-            foreground();
-            progress.accept("通过原生"+("join".equals(role)?"加入":"准备")+"按钮建立场景，核对当前玩家上报");
-        }
-        BigDecimal start=clock();
-        if(button==null)role(role);else navigate(button,"GAME");
-        long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(12);
-        while(System.nanoTime()<until){if(VisibilityEvidence.event(logs(),start,pid,event,field,true,self)){pause(1200);return;}pause(400);}
-        throw new IllegalStateException("点击后未确认 "+event+"="+field+"，不采集错误场景");
+
+    private boolean matchesSelf(String text,String pid,String self) {
+        String actual=VisibilityEvidence.selfId(text,entryStart,pid);
+        if(actual!=null&&!actual.equals(self))throw new IllegalStateException("游戏标签本机UID与本轮手机账号不符");
+        return self.equals(actual);
     }
-    void readyAfterPush(String pid) {
-        long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(12);
-        while(System.nanoTime()<until){
-            String text=logs(),self=VisibilityEvidence.selfId(text,entryStart,pid);
-            if(self!=null&&VisibilityEvidence.currentFlag(text,entryStart,pid,self,"mg_common_player_in","isIn")){
-                if(!VisibilityEvidence.currentFlag(text,entryStart,pid,self,"mg_common_player_ready","isReady"))
-                    actionEvent("ready",pid,"mg_common_player_ready","isReady");
-                return;
-            }
-            pause(400);
-        }
-        throw new IllegalStateException("接口推送后未收到本轮本机玩家加入事件");
+
+    void waitSelfState(BigDecimal edge,String pid,String self,PlayerAction action) {
+        waitScene("本轮本机玩家"+action.label+"上报",text -> matchesSelf(text,pid,self)
+                && Boolean.valueOf(action.expected).equals(VisibilityEvidence.currentValue(
+                        text,edge,pid,self,action.notification,action.flag)));
     }
+
     private void waitScene(String label,java.util.function.Predicate<String> ready){
         long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(25);
         while(System.nanoTime()<until){check.run();if(ready.test(logs()))return;pause(600);}
@@ -341,24 +385,51 @@ final class VisibilityDevice {
     void requirePeerCaptain(BigDecimal start,String pid,String peer){
         long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(12);
         while(System.nanoTime()<until){
-            String text=logs(),self=VisibilityEvidence.selfId(text,start,pid);
+            // 本机身份来自本轮进场，上座和队长变更则必须是本次推送后的事件。
+            String text=logs(),self=VisibilityEvidence.selfId(text,entryStart,pid);
             if(self!=null&&!self.equals(peer) && VisibilityEvidence.currentFlag(text,start,pid,peer,"mg_common_player_captain","isCaptain")
                     && !VisibilityEvidence.currentFlag(text,start,pid,self,"mg_common_player_captain","isCaptain"))return;
             pause(400);
         }
         throw new IllegalStateException("没有确认指定的另一名真人为当前队长，请核对房间与账号");
     }
-    private int debugPixels(BufferedImage image) {
-        int hits=0,color=profile.debugRgb,tolerance=Math.max(0,Math.min(profile.debugTolerance,15));
-        // 用户指定的右上角开关控制右侧调试栏；底部宿主操作条不属于这个开关。
-        for(int y=profile.height/5;y<profile.height*86/100;y+=3)for(int x=profile.width*82/100;x<profile.width;x+=3){
-            int rgb=image.getRGB(x,y);if(Math.abs((rgb>>16&255)-(color>>16&255))<=tolerance&&Math.abs((rgb>>8&255)-(color>>8&255))<=tolerance&&Math.abs((rgb&255)-(color&255))<=tolerance)hits++;
-        }return hits;
+    private VisibilityDebugBar.State debugState(BufferedImage image) {
+        return VisibilityDebugBar.classify(image,profile.debugRgb,profile.debugTolerance);
     }
+
     void hideDebug() {
-        for(int i=0;i<3;i++){var image=screen(dir.resolve("debug-check.png"));if(debugPixels(image)<150)return;role("debug");pause(300);}
-        if(debugPixels(screen(dir.resolve("debug-check.png")))>=150)throw new IllegalStateException("右侧黄色调试栏仍在，未保存为验收截图");
+        VisibilityDebugBar.State previous=null;
+        boolean tapped=false;
+        // 确认可见后只切一次。等待期间仅观察，避免上一击生效较慢时又把栏打开。
+        for(int i=0;i<6;i++){
+            var state=debugState(screen(dir.resolve("debug-check.png")));
+            if(state==VisibilityDebugBar.State.CLEAR && (i==0 || previous==state))return;
+            if(!tapped && i<4 && state==VisibilityDebugBar.State.VISIBLE && previous==state){
+                role("debug");
+                tapped=true;
+            }
+            previous=state;
+            if(i<5)pause(250);
+        }
+        throw new IllegalStateException(tapped?"已切换一次调试栏，未能确认它已隐藏，未保存验收截图":
+                "未能可靠辨认右侧调试栏，未切换或保存验收截图");
     }
-    boolean capture(String name){hideDebug();pause(800);var image=screen(dir.resolve(name));if(debugPixels(image)>=150)throw new IllegalStateException("截图时调试按钮再次出现");return true;}
+    boolean capture(String name) {
+        hideDebug();pause(800);
+        try {
+            Path pending=Files.createTempDirectory(dir,".pending-capture-");
+            Path stage=pending.resolve(name);
+            try {
+                var image=screen(stage);
+                if(debugState(image)!=VisibilityDebugBar.State.CLEAR)
+                    throw new IllegalStateException("截图中仍有或可能有宿主调试栏，未采用该图");
+                Files.move(stage,dir.resolve(name),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+                return true;
+            } finally {
+                Files.deleteIfExists(stage);
+                Files.deleteIfExists(pending);
+            }
+        }catch(IOException error){throw new IllegalStateException("无法保存已核对的显隐截图",error);}
+    }
     void finish(){list();raw("-s",serial,"shell","rm","-f",remote);}
 }

@@ -125,20 +125,11 @@ public class PerfReportService {
 
         if(wholeGame!=null)sb.append(PerfTimelineReport.render(wholeGame.view(runId,gameId,null,null,false)));
 
-        // 「不合格就提示跑对照」（2026-10-12 需求 #88）：判到疑似持续增长时，
-        // 在报告最上方给一句**可执行的下一步**。
-        // 为什么放在最上面：读报告的人第一眼要的是「那我现在该干什么」，
-        // 判定项里那句「疑似持续增长」只说了现象，没说怎么定责。
+        // 疑似增长时保留对应的对照模式。
         if ("AI_ROOM".equals(str(run.get("mode"))) && hasSuspect(checks)) {
             sb.append("<div class='card' style='border-left:4px solid #f59e0b'>")
-              .append("<h2 style='margin-top:0'>建议再跑一次「重复开关游戏」</h2>")
-              .append("<p>本轮判定有<b>疑似持续增长</b>。要判断这是不是游戏本身的问题，"
-                      + "再跑一次「重复开关游戏」即可对照 —— 它的链路与人机对局完全相同"
-                      + "（推人机 / 开局 / 结束 / 清房全部走接口，不点坐标），"
-                      + "只是<b>局内只待 5 秒</b>（那几秒只是加载冗余，不算真跑局）。</p>")
-              .append("<p style='margin-bottom:0'>判据：<b>它若照样每圈稳定增长</b> → "
-                      + "泄漏与游戏运行时长无关，问题在进出游戏流程；"
-                      + "<b>它若不涨或明显变缓</b> → 泄漏发生在对局运行期间，指向游戏侧。</p>")
+              .append("<h2 style='margin-top:0'>疑似内存持续增长</h2>")
+              .append("<p style='margin-bottom:0'>对照模式：重复开关游戏。可比较两种模式下退出游戏后的内存基线。</p>")
               .append("</div>");
         }
 
@@ -434,9 +425,7 @@ public class PerfReportService {
         sb.append("<div class='card'><h2>内存增长曲线（各局局内 PSS 叠加 · 浅→深 = 局序先后）</h2>");
         if (ok.size() > 6) {
             sb.append("<p class='small'>共 ").append(ok.size())
-              .append(" 个有效局，等距抽样 6 条覆盖全程；后段曲线整体抬高 = 存在内存增长。</p>");
-        } else {
-            sb.append("<p class='small'>后段曲线整体抬高 = 存在内存增长。</p>");
+              .append(" 个有效局，等距展示 6 条曲线。</p>");
         }
         sb.append("<div class='chart'>").append(lineChart("各局局内 PSS（MB）", x, specs, Set.of())).append("</div>");
         sb.append("</div>");
@@ -575,8 +564,6 @@ public class PerfReportService {
         sb.append("</div>");
 
         sb.append("<div class='card'><h2>逐项曲线（各自量级）</h2>")
-          .append("<div class='small'>总览里六条线共用一条纵轴，小量级的那几项会被压扁；"
-                  + "下面的每一张按自身区间绘制，便于看它自己有没有在涨。</div>")
           .append("<div style='display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px'>");
         for (int i = 0; i < DIM_NAMES.length; i++) {
             List<Double> s = series.get(i);

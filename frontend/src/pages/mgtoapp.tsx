@@ -218,11 +218,11 @@ export function MgtoappPage() {
 
   const start = async () => {
     if (!device) {
-      toast.error('请先选择在线设备')
+      toast.error('未选择在线设备')
       return
     }
     if (selectedIds.size === 0) {
-      toast.error('请至少勾选一个测试点')
+      toast.error('至少需要一个测试点')
       return
     }
     const version = ++pollVersion.current
@@ -359,7 +359,7 @@ export function MgtoappPage() {
             </Badge>
           </Button>
           <span className="text-xs text-muted-foreground">
-            改 state、备注、测试点名称，或增删测试点 —— 不用离开这一页。
+            游戏态与玩家态
           </span>
         </CardContent>
       </Card>

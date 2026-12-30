@@ -28,7 +28,7 @@ export function VisibilityCalibration({gameId,device,locked,onBusy}:{gameId:numb
       setCapture(null);setPoint(null)
       const image=await visibilityApi.captureCalibration(gameId,device,role)
       if(generation.current!==id)return
-      setCapture(image);setPoint(image.point??null);setNotice('在截图上点击设置按钮中心，再试点或保存。')
+      setCapture(image);setPoint(image.point??null);setNotice('选点位置：设置按钮中心')
     })
   }
   function pick(e:PointerEvent<HTMLImageElement>){
@@ -49,7 +49,7 @@ export function VisibilityCalibration({gameId,device,locked,onBusy}:{gameId:numb
   function tryPoint(){
     if(!capture||!point)return
     const id=generation.current
-    void perform(async()=>{await visibilityApi.tryCalibration(capture.id,point);if(generation.current===id)setNotice('已发送一次点击，请看手机确认是否打开设置。试点不会保存坐标。')})
+    void perform(async()=>{await visibilityApi.tryCalibration(capture.id,point);if(generation.current===id)setNotice('已试点一次，坐标尚未保存。')})
   }
   function save(){
     if(!capture||!point)return
@@ -61,13 +61,13 @@ export function VisibilityCalibration({gameId,device,locked,onBusy}:{gameId:numb
     })
   }
   return <section className="space-y-3 border-t pt-3" data-testid="visibility-calibration">
-    <div><p className="font-medium">设置按钮位置</p><p className="text-xs text-muted-foreground">先在手机进入当前游戏的大厅或对局，再读取对应截图。两个入口分别保存，每个游戏独立使用。</p></div>
+    <div><p className="font-medium">设置按钮位置</p><p className="text-xs text-muted-foreground">大厅和对局分别标定，截图取自手机当前画面。</p></div>
     <div className="grid gap-2 sm:grid-cols-2">{(['settings','gameSettings']as const).map(role=><div key={role} className="space-y-1">
       <Button type="button" variant="outline" className="w-full" disabled={locked||busy||!device} onClick={()=>read(role)}>{names[role]} · 读取截图</Button>
       <p className="text-xs text-muted-foreground">{status?.points[role]?'已标定 · '+status.points[role]!.x+', '+status.points[role]!.y:'尚未标定'}</p>
     </div>)}</div>
-    {!device&&<p className="text-xs text-muted-foreground">请先在侧栏选择手机。</p>}
-    {busy&&<p className="text-xs" role="status">正在处理，请稍候…</p>}
+    {!device&&<p className="text-xs text-muted-foreground">未选择设备</p>}
+    {busy&&<p className="text-xs" role="status">处理中…</p>}
     {capture&&<div className="space-y-2">
       <p className="text-sm font-medium">{names[capture.role]} · 点击截图选点</p>
       <div className="relative mx-auto w-fit max-w-full outline-offset-2 focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} onKeyDown={move} aria-label="设置坐标截图，点击选点或用方向键微调">

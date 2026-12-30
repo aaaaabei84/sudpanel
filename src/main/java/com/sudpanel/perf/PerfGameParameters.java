@@ -16,8 +16,9 @@ public final class PerfGameParameters {
         Map<String,String> fields=Map.of("mg_id","mgId","app_id","appId","room_id","roomId",
                 "machine_uid","machineUid","human_count","humanCount","ai_count","aiCount",
                 "ai_level","aiLevel","game_seconds","gameSeconds");
-        fields.forEach((name,key)->{
-            Object value=game.get(key);
+        // 已有环境变量顺序由 overlay 保留；新补入的标签变量按固定名称顺序追加。
+        fields.keySet().stream().sorted().forEach(name->{
+            Object value=game.get(fields.get(name));
             if(value!=null&&!value.toString().isBlank())out.put(name,value.toString().trim());
         });
         if(plan!=null&&!VERSION.equals(plan.settings().get(POLICY)))out.keySet().retainAll(Set.of("mg_id","app_id","room_id"));

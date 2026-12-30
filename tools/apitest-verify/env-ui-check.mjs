@@ -84,7 +84,7 @@ try {
     await fill('[data-testid="env-rename-input"]', (await api('/envs')).find(e => e.id === seeded[1]).name)
     await click('[data-testid="env-rename-save"]')
     await wait(`!!document.querySelector('[data-testid="env-rename-error"]')`)
-    check('重名提示清楚，保留编辑内容', await ev(`document.querySelector('[data-testid="env-rename-error"]')?.textContent.includes('已经有') && !!document.querySelector('[data-testid="env-rename-input"]')`))
+    check('重名提示清楚，保留编辑内容', await ev(`document.querySelector('[data-testid="env-rename-error"]')?.textContent.includes('已有名为') && !!document.querySelector('[data-testid="env-rename-input"]')`))
     const renamed = `改名验证-${Date.now()}`
     await fill('[data-testid="env-rename-input"]', `  ${renamed}  `)
     await ev(`window.renameFetch=window.fetch; window.renameWrites=0; window.fetch=(...args)=>{ if(String(args[0]).endsWith('/envs/${seeded[0]}') && args[1]?.method==='PUT') {window.renameWrites++; return Promise.resolve(new Response(JSON.stringify({message:'模拟保存失败'}),{status:503,headers:{'Content-Type':'application/json'}}))}; return window.renameFetch(...args) }`)
@@ -139,7 +139,7 @@ try {
   check('迟到的 A 响应不能覆盖 B 表单', await ev(`document.querySelector('#api-sign-appid')?.value === 'app-B'`))
   // 读密钥的迟到响应也必须失效，不能落入另一个环境的编辑器。
   await choose(seeded[0]); await sleep(700)
-  await ev(`document.querySelector('button[title^="显示已保存"]')?.click()`)
+  await ev(`document.querySelector('button[title^="显示密钥明文"]')?.click()`)
   await choose(seeded[1]); await sleep(700)
   check('切环境后迟到的密钥不显示、不残留', await ev(`document.querySelector('#api-sign-secret')?.value === '' && document.querySelector('#api-sign-secret')?.type === 'password'`))
   await ev(`window.fetch=window.envOriginalFetch`)

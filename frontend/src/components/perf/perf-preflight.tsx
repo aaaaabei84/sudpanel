@@ -33,11 +33,11 @@ export function PerfPreflight({ deviceSerial, mode, gameIds, buttonGroupId, disa
     <Dialog open={open} onOpenChange={value => { setOpen(value); if (!value) { request.current?.abort(); setLoading(false) } }}>
       <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-2xl" data-testid="perf-preflight-dialog">
         <DialogHeader><DialogTitle>启动前只读检查</DialogTitle></DialogHeader>
-        <p className="text-xs text-muted-foreground">读取当前设备与配置；不点手机、不唤醒、不清日志、不发业务请求，也不创建测试任务。</p>
+        <p className="text-xs text-muted-foreground">只读检查设备与配置。</p>
         {loading && <p role="status" className="text-sm">正在检查设备、用例绑定和有效名单…</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {result && <div className="min-h-0 space-y-3 overflow-auto pr-1">
-          <p className={`text-sm font-medium ${result.ready ? 'text-emerald-700 dark:text-emerald-400' : 'text-destructive'}`}>{result.ready ? '当前检查没有阻断项；开始时会再次检查并冻结本次有效配置。' : '以下项目需要修正后再开始。'}</p>
+          <p className={`text-sm font-medium ${result.ready ? 'text-emerald-700 dark:text-emerald-400' : 'text-destructive'}`}>{result.ready ? '未发现阻断项，启动时将重新核对配置。' : '以下项目需要修正后再开始。'}</p>
           <p className="text-xs text-muted-foreground">检查时刻：{new Date(result.checkedAt).toLocaleString()}</p>
           {result.checks.map(item => <div key={item.key} className="rounded-md border p-2 text-xs"><div className="flex items-center gap-2"><Badge variant={item.status === 'BLOCK' ? 'destructive' : 'outline'}>{item.status === 'PASS' ? '通过' : item.status === 'BLOCK' ? '阻断' : item.status === 'WARN' ? '待核对' : '说明'}</Badge><span className="font-medium">{item.name}</span></div><p className="mt-1 break-words text-muted-foreground">{item.message}</p></div>)}
         </div>}

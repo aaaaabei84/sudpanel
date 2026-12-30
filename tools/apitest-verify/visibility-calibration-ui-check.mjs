@@ -49,7 +49,7 @@ try{
  let first=await ev('calibrationFixture.trials[0]')
  check('缩放截图点击换算为原始像素',Math.abs(first.x-160)<=3&&Math.abs(first.y-675)<=3,first)
  check('试点不保存标定',await ev('calibrationFixture.saves.length===0'))
- await wait("document.body.textContent.includes('已发送一次点击')&&!document.body.textContent.includes('正在处理，请稍候')")
+ await wait("document.body.textContent.includes('已试点一次')&&!document.body.textContent.includes('处理中…')")
  await ev("document.querySelector('[data-testid=calibration-image]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:2,clientX:0,clientY:0}))")
  check('右键不改变选点',await ev("document.body.textContent.includes('已选 '+calibrationFixture.trials[0].x+', '+calibrationFixture.trials[0].y)"))
  await clickText('保存大厅设置标定');await wait("calibrationFixture.saves.length===1&&!document.querySelector('[data-testid=calibration-image]')")

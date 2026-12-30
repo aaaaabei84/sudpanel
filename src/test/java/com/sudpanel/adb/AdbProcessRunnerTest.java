@@ -30,6 +30,30 @@ class AdbProcessRunnerTest {
 
     String text(byte[] bytes) { return new String(bytes, StandardCharsets.UTF_8); }
 
+    @Test void keepsLastBytesWhenProcessExitsDuringAnEmptyPipeObservation() throws Exception {
+        Process child=new ProcessBuilder("/bin/sh","-c","read trigger; printf '4242\\n'").start();
+        try {
+            var input=new java.io.FilterInputStream(child.getInputStream()){
+                boolean released;
+                @Override public int available() throws java.io.IOException {
+                    int observed=super.available();
+                    if(!released){
+                        released=true;
+                        child.getOutputStream().write(10); child.getOutputStream().flush();
+                        try { if(!child.waitFor(2,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("fixture timeout"); }
+                        catch(InterruptedException ex){Thread.currentThread().interrupt();throw new java.io.IOException(ex);}
+                    }
+                    return observed;
+                }
+            };
+            var out=new AdbProcessRunner.Drain(input,child,64);
+            out.start();
+            assertThat(out.await(System.nanoTime()+Duration.ofSeconds(3).toNanos())).isTrue();
+            assertThat(child.exitValue()).isZero();
+            assertThat(text(out.bytes())).isEqualTo("4242\n");
+        } finally { if(child.isAlive())child.destroyForcibly(); }
+    }
+
     @Test void drainsBothPipesCompletelyWithoutDeadlock() throws Exception {
         Path fake = script("i=0; while [ $i -lt 8000 ]; do printf 'stderr-%05d-abcdefghijklmnop\\n' \"$i\" >&2; i=$((i+1)); done\n"
                 + "i=0; while [ $i -lt 8000 ]; do printf 'stdout-%05d-abcdefghijklmnop\\n' \"$i\"; i=$((i+1)); done");

@@ -29,7 +29,6 @@ import {
   Plus,
   Radar,
   Square,
-  Tag,
   Trash2,
 } from 'lucide-react'
 import {
@@ -395,7 +394,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
       if (total > 64) { toast.error('真人与人机合计不能超过 64 人'); return }
     }
     if (humans != null && ais != null && humans + ais === 0) {
-      toast.error('真人数与人机数都是 0，没有可推的人；至少要推 1 个')
+      toast.error('真人与人机合计至少 1 名')
       return
     }
     try {
@@ -592,7 +591,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
   /** 只标定一个按钮。成功后刷新分组，该行变为「已标定」并打勾；找不到时给出中文提示。 */
   const calibrateOne = async (key: string, label: string) => {
     if (!device) {
-      toast.error('请先选择在线设备')
+      toast.error('未选择在线设备')
       return
     }
     if (activeGroupId == null) return
@@ -617,7 +616,7 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
 
   const scan = async () => {
     if (!device) {
-      toast.error('请先选择在线设备')
+      toast.error('未选择在线设备')
       return
     }
     setScanning(true)
@@ -693,13 +692,13 @@ export function PerfPage({ onQueryRound, initialRunId, initialGameId }: { onQuer
 
   const start = async () => {
     if (starting || interfaceBusy) return
-    if (mode !== 'EARLY_SETTLE' && !interfaceReady) { toast.error('请选择环境和用例分组，并在管理窗口中补齐该组请求绑定'); return }
+    if (mode !== 'EARLY_SETTLE' && !interfaceReady) { toast.error('启动需要环境、用例分组及有效的请求绑定'); return }
     if (!device) {
-      toast.error('请先选择在线设备')
+      toast.error('未选择在线设备')
       return
     }
     if (checked.size === 0) {
-      toast.error('请至少勾选一个游戏')
+      toast.error('未选择游戏')
       return
     }
     // 异常时序选了未就绪分组时提前提示；接口驱动模式不检查坐标。
@@ -1083,7 +1082,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
         <CardContent className="space-y-3">
           {buttonGroups.length === 0 ? (
             <div className="py-2 text-center text-sm text-muted-foreground">
-              重复开关游戏、游戏内性能监测无需标定。异常时序可新建分组并标定必标按钮；换手机时新建对应分组即可复用坐标方案。
+              暂无坐标分组。仅异常时序需要标定。
             </div>
           ) : (
             <>
@@ -1149,7 +1148,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
               <div className={calibExpanded ? 'space-y-3' : 'hidden'}>
                 {/* 需求指定的提示语 */}
                 <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
-                  当需要的按钮出现时请点击标定按钮
+                  标定时目标按钮须在手机上可见。
                 </div>
 
                 <Table>
@@ -1211,9 +1210,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                 )}
                 {requiresCalibration && !groupBlocked && optionalMissing.length > 0 && (
                   <div className="text-xs text-amber-700 dark:text-amber-400">
-                    未标定选标按钮：{optionalMissing.join('、')}。不影响启动；
-                    压测运行期对这几个会改用本地配置文件里的固定坐标（那份坐标不随设备变化，
-                    换设备跑之前建议在这里标定）。
+                    未标定选标按钮：{optionalMissing.join('、')}。运行时使用此设备的本地固定坐标。
                   </div>
                 )}
               </div>
@@ -1229,7 +1226,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
             <DialogTitle>调整游戏顺序</DialogTitle>
           </DialogHeader>
           <div className="text-xs text-muted-foreground">
-            按勾选顺序排序：先勾选的排最前（行首数字为排序位置）；未勾选的保持原有顺序排在后面。
+            按勾选顺序置顶，其余游戏保留原顺序。
           </div>
           <ScrollArea className="max-h-80">
             <div className="space-y-1 pr-3">
@@ -1284,13 +1281,6 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
             <DialogTitle>推送配置 · {idEditGame?.shortName || idEditGame?.name}</DialogTitle>
           </DialogHeader>
           <div data-testid="perf-game-config-scroll" className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-            <div className="text-xs text-muted-foreground">
-              人机对局模式推指令时，身份三项替换用例里的
-              <span className="font-mono text-foreground"> {'{{mg_id}}'} </span>/
-              <span className="font-mono text-foreground"> {'{{app_id}}'} </span>/
-              <span className="font-mono text-foreground"> {'{{room_id}}'} </span>。
-              留空表示用接口测试里配的全局值。
-            </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="game-mg-id">mg_id</Label>
@@ -1298,7 +1288,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   id="game-mg-id"
                   className="font-mono text-xs"
                   value={idMgId}
-                  placeholder="留空 = 使用所选环境的 mg_id"
+                  placeholder="默认使用所选环境的 mg_id"
                   onChange={(e) => setIdMgId(e.target.value)}
                   data-testid="perf-game-mg-id"
                 />
@@ -1309,7 +1299,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   id="game-app-id"
                   className="font-mono text-xs"
                   value={idAppId}
-                  placeholder="留空 = 使用所选环境的 app_id"
+                  placeholder="默认使用所选环境的 app_id"
                   onChange={(e) => setIdAppId(e.target.value)}
                   data-testid="perf-game-app-id"
                 />
@@ -1321,14 +1311,10 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                 id="game-room-id"
                 className="font-mono text-xs"
                 value={idRoomId}
-                placeholder="留空 = 使用所选环境的 room_id；填写后优先使用此房间"
+                placeholder="默认使用所选环境的 room_id"
                 onChange={(e) => setIdRoomId(e.target.value)}
                 data-testid="perf-game-room-id"
               />
-              <div className="text-xs text-muted-foreground">
-                人机只进这个房号 —— 变量表里写死的联调房号（如 3333）会让人机
-                全进错房、开局报「房间或者玩家不存在」。
-              </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -1338,7 +1324,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   className="font-mono text-xs"
                   value={idHumanCount}
                   inputMode="numeric"
-                  placeholder="留空 = 1 个真人"
+                  placeholder="默认 1"
                   onChange={(e) => setIdHumanCount(e.target.value)}
                   data-testid="perf-game-human-count"
                 />
@@ -1349,7 +1335,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   id="game-machine-uid"
                   className="font-mono text-xs"
                   value={idMachineUid}
-                  placeholder="留空 = 真人位用 cy01；填了则真人首位用此身份"
+                  placeholder="默认 cy01"
                   onChange={(e) => setIdMachineUid(e.target.value)}
                   data-testid="perf-game-machine-uid"
                 />
@@ -1361,7 +1347,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   className="font-mono text-xs"
                   value={idAiCount}
                   inputMode="numeric"
-                  placeholder="留空 = 退全局，再退用例原文"
+                  placeholder="默认使用全局配置，其次使用用例值"
                   onChange={(e) => setIdAiCount(e.target.value)}
                   data-testid="perf-game-ai-count"
                 />
@@ -1373,7 +1359,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   className="font-mono text-xs"
                   value={idAiLevel}
                   inputMode="numeric"
-                  placeholder="留空 = 沿用用例里的值"
+                  placeholder="默认使用用例值"
                   onChange={(e) => setIdAiLevel(e.target.value)}
                   data-testid="perf-game-ai-level"
                 />
@@ -1385,7 +1371,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   className="font-mono text-xs"
                   value={idGameSeconds}
                   inputMode="numeric"
-                  placeholder="留空 = 用启动时配的值（如 180）"
+                  placeholder="默认使用启动时长"
                   onChange={(e) => setIdGameSeconds(e.target.value)}
                   data-testid="perf-game-seconds"
                 />
@@ -1402,13 +1388,12 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                 id="game-body-override"
                 className="flex min-h-[120px] w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 value={idBodyOverride}
-                placeholder={'留空 = 用用例原文。\n写法与接口用例相同，支持 {{mg_id}} / {{app_id}} / {{room_id}} 等占位符；配了就整段替换推送用例的请求体。'}
+                placeholder={'留空沿用用例正文。支持 {{mg_id}}、{{app_id}}、{{room_id}}。'}
                 onChange={(e) => setIdBodyOverride(e.target.value)}
                 data-testid="perf-game-body-override"
               />
               <div className="text-xs text-muted-foreground">
-                配了模板后：填了人机数量就按数量重排模板里的名单；没填数量则只保证
-                第 1 条是真人（is_ai=0），其余照你写的推。
+                指定人机数量时重建名单。留空时沿用模板名单，首位为真人。
               </div>
             </div>
           </div>
@@ -1447,9 +1432,8 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
               />
             </div>
             <div className="text-xs text-muted-foreground">
-              留空则自动命名为「分组N」。新分组会绑定当前在线设备
-              {device ? `（${device}）` : '（当前无在线设备，将建为通用分组）'}，
-              异常时序使用此分组前需完成必标按钮标定；重复开关游戏、游戏内性能监测无需标定。
+              默认命名为「分组N」，绑定当前在线设备
+              {device ? `（${device}）` : '（当前无在线设备，将建为通用分组）'}。
             </div>
           </div>
           <DialogFooter>
@@ -1534,7 +1518,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                 onChange={(e) => void savePerfOpts({ ...perfOpts, trimBaseline: e.target.checked })}
                 data-testid="perf-trim-baseline"
               />
-              采样前触发内存回收（区分缓存与真泄漏）
+              采样前触发内存回收
             </label>
             <PerfHealthPolicy />
             <PerfCoordinateProfile device={device ?? ''} groupId={activeGroupId ?? null} mode={mode} disabled={running || starting} />
@@ -1561,7 +1545,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
           </div>
 
           {startError && <p role="alert" className="text-xs text-destructive" data-testid="perf-start-error">启动失败：{startError}</p>}
-          {lastStarted?.planState === 'FROZEN' && <p className="text-xs text-muted-foreground" data-testid="perf-start-frozen">运行 #{lastStarted.runId} 启动时已复用只读预检并冻结有效配置。<Button size="sm" variant="link" onClick={() => setPlanView({ id: lastStarted.runId, resume: false })}>查看本次配置</Button></p>}
+          {lastStarted?.planState === 'FROZEN' && <p className="text-xs text-muted-foreground" data-testid="perf-start-frozen">运行 #{lastStarted.runId} 的配置已冻结。<Button size="sm" variant="link" onClick={() => setPlanView({ id: lastStarted.runId, resume: false })}>查看本次配置</Button></p>}
           {activeError && <p role="alert" className="text-xs text-destructive" data-testid="perf-active-error">活动任务读取失败：{activeError}；已接管任务与停止入口保持。<Button size="sm" variant="ghost" onClick={() => void loadRuns()}>重试</Button></p>}
           {runId != null && progressError && (
             <p role="status" data-testid="perf-progress-error" className="text-xs text-destructive">
@@ -1599,7 +1583,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   />
                 </div>
                 <div className="pb-1 text-xs text-muted-foreground">
-                  留空时使用批量加入用例的名单；填写后按此数量生成玩家列表
+                  留空时使用批量加入用例的名单；指定数量时重新生成名单
                 </div>
               </div>
               <div className="flex flex-wrap items-end gap-3">
@@ -1609,18 +1593,13 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                     className="h-8 w-72"
                     value={aiCfg.endKeyword ?? ''}
                     onChange={(e) => void saveAiCfg({ ...aiCfg, endKeyword: e.target.value })}
-                    placeholder="留空 = 不做提前结束检测"
+                    placeholder="留空时关闭检测"
                     data-testid="perf-ai-end-keyword"
                   />
                 </div>
                 <div className="pb-1 text-xs text-muted-foreground">
-                  采样期间按它扫上报日志，命中即视为本局已结束 → 提前收尾，并在圈记录上标「提前结束」
+                  命中关键字时结束本圈采样，记录为「提前结束」。
                 </div>
-              </div>
-              <div className="text-xs text-muted-foreground">
-                每个游戏的 <span className="font-mono text-foreground">mg_id</span> /
-                <span className="font-mono text-foreground"> app_id</span> 在游戏列表里逐条设置
-                （点那一行的 <Tag className="inline h-3 w-3" /> 图标）。
               </div>
                 </>
               )}
@@ -1742,7 +1721,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                 <a
                   href={perfReportPdfUrl(selRun, selGame)}
                   className="inline-flex items-center gap-1 text-sm text-primary underline-offset-4 hover:underline"
-                  title="导出 PDF（转发给别人最稳妥的格式）"
+                  title="导出 PDF"
                   data-testid="perf-report-pdf"
                 >
                   导出 PDF <ExternalLink className="h-3 w-3" />
@@ -1785,7 +1764,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
               </div>
 
               {selRun != null && <div className="flex flex-wrap items-center gap-3 rounded-md border bg-muted/20 p-2 text-xs"><a href={perfContinuation.samplesUrl(selRun, selGame)} className="text-primary underline underline-offset-4" data-testid="perf-samples-download">{selGame == null ? '全运行原始样本 CSV' : '所选游戏原始样本 CSV'}</a><a href={perfContinuation.zipUrl(selRun, selGame)} className="text-primary underline underline-offset-4" data-testid="perf-zip-download">汇总、样本与元信息 ZIP</a><span className="text-muted-foreground">样本缺值留空；分享包不含实际报文、鉴权、坐标或设备标识。</span></div>}
-              {selGame != null && !validHistoryGame && <p role="alert" className="text-xs text-destructive">游戏 #{selGame} 不在本次运行保存的队列中，请选择本次运行的游戏。</p>}
+              {selGame != null && !validHistoryGame && <p role="alert" className="text-xs text-destructive">游戏 #{selGame} 不在本次运行的游戏队列中。</p>}
               {selRun != null && selGame != null && validHistoryGame && <>
                 <PerfTimeline key={selRun+':'+selGame} run={selRun} game={selGame} active={active}/>
                 <Button size="sm" variant="outline" aria-expanded={loopEvidenceOpen} onClick={()=>setLoopEvidenceOpen(v=>!v)}>{loopEvidenceOpen?'收起':'展开'}单圈证据与人工复核</Button>
@@ -2103,8 +2082,8 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
 
                   {/* 每圈表 */}
                   <div>
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs"><span className="font-semibold">每圈数据（点击行看单圈曲线）</span><label className="flex items-center gap-2">清理结果<NativeSelect value={cleanupFilter} onChange={event => { setCleanupFilter(event.target.value); setSelLoop(null); setSamples([]) }} className="h-8 rounded-lg border border-border/80 bg-background/70 backdrop-blur-md px-2.5 text-xs text-foreground shadow-xs transition-all hover:border-primary/50 hover:bg-background/90 focus:border-primary/60 focus:bg-background/95 focus:ring-1 focus:ring-primary/30 outline-none" aria-label="圈清理筛选"><option value="">全部圈</option><option value="SUCCESS">结束与清房通过</option><option value="FAILED">清房未全部成功</option><option value="NOT_RECORDED">清房未记录</option></NativeSelect></label></div>
-                    {cleanupFilter && <p className="mb-2 text-xs text-muted-foreground">清理筛选只影响下方每圈表格；图表与聚合判定保留完整运行口径。</p>}
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs"><span className="font-semibold">每圈数据</span><label className="flex items-center gap-2">清理结果<NativeSelect value={cleanupFilter} onChange={event => { setCleanupFilter(event.target.value); setSelLoop(null); setSamples([]) }} className="h-8 rounded-lg border border-border/80 bg-background/70 backdrop-blur-md px-2.5 text-xs text-foreground shadow-xs transition-all hover:border-primary/50 hover:bg-background/90 focus:border-primary/60 focus:bg-background/95 focus:ring-1 focus:ring-primary/30 outline-none" aria-label="圈清理筛选"><option value="">全部圈</option><option value="SUCCESS">结束与清房通过</option><option value="FAILED">清房未全部成功</option><option value="NOT_RECORDED">清房未记录</option></NativeSelect></label></div>
+                    {cleanupFilter && <p className="mb-2 text-xs text-muted-foreground">筛选范围：每圈数据表。</p>}
                     {cleanupLoading && <p role="status" className="mb-1 text-xs">查询清理结果，保留上次圈列表…</p>}
                     {cleanupError && <p role="alert" className="mb-1 text-xs text-destructive">{cleanupError}；保留上次成功的圈列表。<Button size="sm" variant="ghost" onClick={() => setCleanupFilter('')}>清除筛选</Button></p>}
                     <div className="max-h-72 overflow-auto rounded-md border">
@@ -2174,7 +2153,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                                     <Badge
                                       variant="outline"
                                       className="border-sky-500/40 text-sky-600 dark:text-sky-400"
-                                      title="未回收基线 − 回收后基线：系统一施压就归还，属缓存不属泄漏"
+                                      title="回收前后的基线差值（MB）"
                                     >
                                       缓存 {Math.round((l.baselinePssKb - l.trimmedPssKb) / 1024)}M
                                     </Badge>
@@ -2257,6 +2236,59 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                       </Table>
                     </div>
                   </div>
+
+                  {/* 单圈曲线 */}
+                  {selLoop != null && sampleData.length > 0 && (
+                    <div className="h-64">
+                      <div className="mb-1 text-xs font-semibold text-muted-foreground">
+                        单圈逐秒曲线（圈 #{loops.find((l) => l.id === selLoop)?.loopNo}，PSS MB /
+                        CPU % / 连接数） · 横轴：{sampleTimeKnown ? '单调偏移秒' : '采样序号，实际时间未完整记录'}
+                      </div>
+                      <ResponsiveContainer width="100%" height="88%">
+                        <LineChart data={sampleData}>
+                          <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
+                          <XAxis dataKey="seq" fontSize={11} />
+                          <YAxis yAxisId="left" fontSize={11} width={44} />
+                          <YAxis
+                            yAxisId="right"
+                            orientation="right"
+                            fontSize={11}
+                            width={36}
+                            domain={[0, 100]}
+                          />
+                          <Tooltip />
+                          <Legend />
+                          <Line
+                            yAxisId="left"
+                            type="monotone"
+                            dataKey="pss"
+                            name="PSS (MB)"
+                            stroke="#3b82f6"
+                            dot={false}
+                            connectNulls={false}
+                          />
+                          <Line
+                            yAxisId="right"
+                            type="monotone"
+                            dataKey="cpu"
+                            name="CPU (%)"
+                            stroke="#ef4444"
+                            dot={false}
+                            connectNulls={false}
+                          />
+                          <Line
+                            yAxisId="right"
+                            type="monotone"
+                            dataKey="netConn"
+                            name="连接数"
+                            stroke="#10b981"
+                            dot={false}
+                            connectNulls={false}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
 
                   {/* 内存分项趋势（v1.10.1）：把「PSS 涨了多少」拆成「哪一类内存在涨」。
                       与判定项 6、报告同名小节三处同口径。 */}
@@ -2346,8 +2378,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   {growthData.length > 0 && (
                     <div className="h-72">
                       <div className="mb-1 text-xs font-semibold text-muted-foreground">
-                        内存增长曲线（各局局内 PSS 叠加 · 浅→深 = 局序先后；后段曲线整体抬高 =
-                        存在增长）
+                        局内 PSS 曲线（颜色由浅到深按局次排列）
                         {growth != null && growth.totalOk > growthNames.length
                           ? `（共 ${growth.totalOk} 个有效局，等距抽样 ${growthNames.length} 条）`
                           : ''}
@@ -2384,58 +2415,7 @@ g.mgId || g.appId || g.roomId || g.humanCount != null
                   )}
 
                   {selLoop != null && samples.length > 0 && <PerfSampleSources samples={qualitySamples} />}
-                  {/* 单圈曲线 */}
-                  {selLoop != null && sampleData.length > 0 && (
-                    <div className="h-64">
-                      <div className="mb-1 text-xs font-semibold text-muted-foreground">
-                        单圈逐秒曲线（圈 #{loops.find((l) => l.id === selLoop)?.loopNo}，PSS MB /
-                        CPU % / 连接数） · 横轴：{sampleTimeKnown ? '单调偏移秒' : '采样序号，实际时间未完整记录'}
-                      </div>
-                      <ResponsiveContainer width="100%" height="88%">
-                        <LineChart data={sampleData}>
-                          <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-                          <XAxis dataKey="seq" fontSize={11} />
-                          <YAxis yAxisId="left" fontSize={11} width={44} />
-                          <YAxis
-                            yAxisId="right"
-                            orientation="right"
-                            fontSize={11}
-                            width={36}
-                            domain={[0, 100]}
-                          />
-                          <Tooltip />
-                          <Legend />
-                          <Line
-                            yAxisId="left"
-                            type="monotone"
-                            dataKey="pss"
-                            name="PSS (MB)"
-                            stroke="#3b82f6"
-                            dot={false}
-                            connectNulls={false}
-                          />
-                          <Line
-                            yAxisId="right"
-                            type="monotone"
-                            dataKey="cpu"
-                            name="CPU (%)"
-                            stroke="#ef4444"
-                            dot={false}
-                            connectNulls={false}
-                          />
-                          <Line
-                            yAxisId="right"
-                            type="monotone"
-                            dataKey="netConn"
-                            name="连接数"
-                            stroke="#10b981"
-                            dot={false}
-                            connectNulls={false}
-                          />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    </div>
-                  )}
+
                 </>
               )}
             </>

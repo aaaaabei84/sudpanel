@@ -160,9 +160,9 @@ check('卡片上带「已选 N」计数（弹窗关掉后仍看得见）', entry
 check('出现「执行」区', body.includes('执行选中'))
 check('出现「执行批次」区', body.includes('执行批次'))
 check('出现「返回码字典」区', body.includes('返回码字典'))
-check('说明了字典可自行补充', body.includes('内部码可自行补充'))
-check('解释了空结果怎么用（一行短句，不是一整段说明）',
-  body.includes('勾选用例后点「执行选中」'), body.slice(0, 200).replace(/\n/g, ' | '))
+check('返回码与说明有可访问标签，录入框无多余占位文案', await ev(`['dict-code-value', 'dict-code-description'].every((id, index) => { const input = document.getElementById(id); return input && input.labels?.[0]?.textContent === ['返回码','说明'][index] && !input.placeholder })`) && body.includes('加入字典') && !body.includes('内部码可自行补充'))
+check('空结果显示简短状态',
+  body.includes('暂无执行结果'), body.slice(0, 200).replace(/\n/g, ' | '))
 
 // 字典表要真的渲染出数据行（不是在等骨架屏）
 const dictRows = await ev(`(() => {
@@ -517,7 +517,7 @@ if (cm.rowCount === 0) {
   check('新分组出现在左栏', (afterCreate.text || '').includes(gname), gname)
   check('新建后自动切到该分组（否则看起来像没建成功）', afterCreate.activeIsNew === true)
   check('空分组右栏给出可读提示（不是一片空白）',
-    (afterCreate.text || '').includes('还是空的'), (afterCreate.text || '').slice(0, 120))
+    (afterCreate.text || '').includes('本组暂无用例'), (afterCreate.text || '').slice(0, 120))
 
   // 删掉它，避免给后续跑留下垃圾分组。
   // 删除现在使用平台内的居中确认；必须明确点击确认，不能绕过交互直接改库。
@@ -555,7 +555,7 @@ check('弹窗含「用例名称」', dlg.includes('用例名称'))
 check('弹窗含「请求头（JSON 对象）」', dlg.includes('请求头（JSON 对象）'))
 check('弹窗含「请求体」', dlg.includes('请求体'))
 check('弹窗含「期望业务返回码」', dlg.includes('期望业务返回码'))
-check('弹窗含保密提醒', dlg.includes('请勿外发') || dlg.includes('脱敏'))
+check('弹窗含保密提醒', dlg.includes('可能含内部地址及凭据'))
 const textareas = await ev(`document.querySelectorAll('dialog textarea, [role=dialog] textarea').length`)
 check('请求头/请求体是多行输入框', textareas >= 2, `${textareas} 个`)
 
@@ -978,8 +978,8 @@ const ed = await ev('document.body.innerText')
 check('弹窗含「变量」「签名」两个分段', ed.includes('变量') && ed.includes('签名'))
 check('变量分段默认打开，含三张表（环境基址 / 地址与请求头 / 请求体）',
   ed.includes('环境基址') && ed.includes('地址与请求头变量') && ed.includes('请求体变量'))
-check('点明了基址只在地址里生效（需求 #38）', ed.includes('只在地址里生效'))
-check('点明了请求体那组只在请求体里生效', ed.includes('只在请求体里生效'))
+check('点明了基址只在地址里生效（需求 #38）', ed.includes('仅用于地址'))
+check('点明了请求体那组只在请求体里生效', ed.includes('仅作用于请求体'))
 // 需求 #40：内置变量清单和自定义变量放在同一个视图里 —— 它们是同一层的东西
 check('变量分段里列了内置变量清单（需求 #40）',
   ed.includes('内置变量') && ed.includes('{{times}}') && ed.includes('{{sign}}'))
@@ -1001,8 +1001,8 @@ check('签名分段含「发送前自动签名」开关', sd.includes('发送前
 check('弹窗含应用 id 字段', sd.includes('应用 id（app_id）'))
 check('弹窗含密钥字段', sd.includes('应用密钥（app_secret）'))
 check('弹窗含随机串字段', sd.includes('随机串（nonce）'))
-check('弹窗说明了 {{sign}} 的替换范围（最容易接错的一条）', sd.includes('{{sign}}'))
-check('弹窗点明了密钥默认遮住（需求 #39）', sd.includes('密钥默认遮住'))
+check('签名区的 nonce 和游戏 ID 输入框有对应标签', await ev(`['api-sign-nonce','api-sign-mgid'].every(id => document.getElementById(id)?.labels?.length > 0)`))
+check('显示密钥的按钮保留明文暴露提示', await ev(`!!document.querySelector('[role=dialog] button[title*="截图及录屏可见"]')`))
 
 // 密钥是这一页唯一不该被截图带走的字段：默认必须是密码框
 const pwFields = await ev(`document.querySelectorAll('[role=dialog] input[type=password]').length`)
@@ -1012,7 +1012,7 @@ check('密钥默认用密码框输入（需求 #39）', pwFields >= 1, `${pwFiel
 const reveal = JSON.parse(await ev(`(() => {
   const inp = document.querySelector('#api-sign-secret')
   const btn = [...document.querySelectorAll('[role=dialog] button')]
-    .find(e => (e.getAttribute('title') || '').includes('显示已保存的密钥明文'))
+    .find(e => (e.getAttribute('title') || '').includes('显示密钥明文'))
   return JSON.stringify({
     btn: !!btn,
     type: inp ? inp.getAttribute('type') : null,
@@ -1384,7 +1384,7 @@ const emptied = JSON.parse(await ev(`(() => {
   const d = ${EDIT_DLG}
   return JSON.stringify({
     rows: d.querySelectorAll('select[aria-label^="断言条件 "]').length,
-    hint: d.innerText.includes('还没有断言'),
+    hint: d.innerText.includes('暂无断言'),
   })
 })()`)) || {}
 check('全部删完回到可读的空态提示（不是留一个空框）',
@@ -1818,7 +1818,7 @@ const page = await ev(`(() => {
     // 级别按钮：6 个单字母按钮（V/D/I/W/E/F）
     levelBtns: [...document.querySelectorAll('button[aria-pressed]')]
       .map(b => b.textContent.trim()).filter(t => /^[VDIWEF]$/.test(t)),
-    emptyText: body.includes('还没有内容'),
+    emptyText: body.includes('暂无上报日志'),
     // 页面标识：切过来了就不该再显示首页那几张卡
     notDashboard: !body.includes('最近运行'),
   })
@@ -1830,7 +1830,7 @@ check('「开始监听 / 停止 / 清空设备缓冲」三个按钮都在',
 check('有关键字输入框', pg.hasKeyword === true, page)
 check('六个级别按钮齐全（V/D/I/W/E/F）',
   Array.isArray(pg.levelBtns) && pg.levelBtns.length === 6, JSON.stringify(pg.levelBtns))
-check('还没开始时提示怎么开始（不是一片空白让人猜）', pg.emptyText === true, page)
+check('监听前显示日志空状态', pg.emptyText === true, page)
 
 // 按钮可用状态：不能点一个点了没反应的按钮。
 //
@@ -2132,11 +2132,13 @@ await ev(`window.scrollTo(0, 0)`)
 // 用户往上翻：动画必须**立刻**停住，而不是「位置被改回去了、但动画还在往下爬」
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }))
   el.scrollTop = el.scrollHeight
   return 'OK' })()`)
 await sleep(300)
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
   el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) / 2)
   return 'OK' })()`)
 await sleep(150)
@@ -2151,6 +2153,7 @@ check('★ 往上翻之后跟随状态关闭', followAfterUp === false, String(f
 // 滚轮往上拨一格：方向是明确信号，应当**当场**停住，不必等「位置回退」那条兜底判断
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }))
   el.scrollTop = el.scrollHeight
   return 'OK' })()`)
 await sleep(400)
@@ -2172,11 +2175,13 @@ check('★ 滚轮往上拨一格就停住（方向是明确信号，不用等位
 // 和 1.7.2 那次踩的是同一个坑。所以先翻上去、再翻回来，两步走。
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
   el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) / 3)
   return 'OK' })()`)
 await sleep(200)
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }))
   el.scrollTop = el.scrollHeight
   return 'OK' })()`)
 await sleep(400)
@@ -2192,6 +2197,7 @@ console.log('\n--- 上报查询：接近底部就恢复勾选（需求 #65）---
 
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
   el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) / 2)
   return 'OK' })()`)
 await sleep(350)
@@ -2200,6 +2206,7 @@ check('起点：往上翻到中间后处于不跟随', followMid2 === false, Str
 
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }))
   el.scrollTop = el.scrollHeight - el.clientHeight - 100
   return 'OK' })()`)
 await sleep(450)
@@ -2216,6 +2223,7 @@ check('★ 手动划到距底 100px（还没精确到底）：自动重新勾上
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
   const cb = document.querySelector('[data-testid="logcat-follow"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }))
   el.scrollTop = el.scrollHeight
   if (cb.checked) cb.click()
   return 'OK' })()`)
@@ -2236,12 +2244,14 @@ check('★ 手动点掉勾选后一路上往上翻（距底 50→80→110px，�
 // 再验一次「真的翻走之后翻回来」—— 上面那条压的是不许恢复，这条压的是该恢复还得恢复
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
   el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) / 2)
   return 'OK' })()`)
 await sleep(350)
 const followDeep = await ev(`document.querySelector('[data-testid="logcat-follow"]').checked`)
 await ev(`(() => {
   const el = document.querySelector('[data-testid="logcat-scroll"]')
+  el.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }))
   el.scrollTop = el.scrollHeight - el.clientHeight - 100
   return 'OK' })()`)
 await sleep(400)
@@ -2578,7 +2588,7 @@ await sleep(6000)
 
   await sleep(1800)
   const n2 = await totalLines()
-  const noEmptyText = await ev(`!document.body.innerText.includes('还没有内容')`)
+  const noEmptyText = await ev(`!document.body.innerText.includes('暂无上报日志')`)
   check('★ 内容在继续累积（自己往设备写一行，它应当被取到）',
     wroteMarker ? n2 > n1 : true,
     wroteMarker ? `${n1} → ${n2}` : `${n1} → ${n2}（写日志失败，本条按跳过计）`)
@@ -2640,7 +2650,7 @@ await sleep(6000)
   await sleep(800)
   const stopped = await ev(`document.body.innerText.includes('已停止')`)
   check('点「停止」后回到已停止（不留一个一直在轮询的页面）', stopped === true, String(stopped))
-  check('日志区里没有「还没有内容」这种空态提示', noEmptyText === true, String(noEmptyText))
+  check('日志区里没有「暂无上报日志」这种空态提示', noEmptyText === true, String(noEmptyText))
 }
 
 // ---------- 性能测试：人机对局（需求 #68）----------

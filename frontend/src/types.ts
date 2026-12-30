@@ -655,13 +655,14 @@ export interface ApiBatchDetail {
   running: boolean
 }
 
-/**
- * 上报查询：一次增量取文的返回（2026-10-06，需求 #60）。
- *
- * - `reset=true` 表示锚点失效（那行被 logcat 环形缓冲挤掉了），`lines` 是**整段**，
- *   必须**替换**本地缓冲而不是追加 —— 追加会让界面显示的内容与设备上的实际内容错位。
- * - `deviceOffline=true` 不是错误：实时查看时拔线/掉线是常态，界面据此提示并停止轮询。
- */
+/** 同设备增量读取位置。before 是末行之前的短前文，用于分辨相同日志行。 */
+export interface LogcatCursor {
+  anchor: string | null
+  since: string | null
+  before: string[]
+}
+
+/** reset 时 lines 是本轮设备窗口，环形窗口的变化不清除浏览器采集历史。 */
 export interface LogcatTail {
   lines: string[]
   anchor: string | null

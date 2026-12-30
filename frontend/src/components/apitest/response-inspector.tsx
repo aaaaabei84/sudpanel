@@ -64,7 +64,7 @@ export function ResponseInspector({ body, headers, onAssert, onExtract }: {
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent className="flex h-[80vh] max-h-[92vh] flex-col overflow-hidden sm:max-w-5xl">
         <DialogHeader><DialogTitle>响应字段 · 生成路径与规则</DialogTitle></DialogHeader>
-        <p className="text-xs text-muted-foreground">路径从响应根开始。长 ID 保留原始精度。自动列表有限额，更深字段可直接输入路径读取；历史正文已截断时，未保存的内容无法恢复。</p>
+        <p className="text-xs text-muted-foreground">路径从响应根开始，长 ID 保留原始精度。历史正文截断部分不可读取。</p>
         <Input aria-label="搜索响应路径" placeholder="搜索已列出的字段路径" value={query} onChange={e => { setQuery(e.target.value); setPathData(null); setSelected(null) }} />
         <div className="flex gap-2"><Input aria-label="直接读取响应路径" className="font-mono text-xs" placeholder="完整路径，如 data.players[0].id、/a.b 或 header:X-Id" value={path} onChange={e => { pathRequest.current?.abort(); setPathLoading(false); setPath(e.target.value); setPathData(null); setSelected(null) }} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void readPath() } }} /><Button type="button" variant="outline" size="sm" disabled={pathBusy || !path.trim()} onClick={() => void readPath()}>{pathBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Search className="size-3.5" />}读取路径</Button>{direct && <Button type="button" variant="ghost" size="sm" onClick={() => { setPathData(null); setSelected(null) }}>返回列表</Button>}</div>
         {loading && <p className="flex gap-2 text-sm"><Loader2 className="size-4 animate-spin" />解析中…</p>}

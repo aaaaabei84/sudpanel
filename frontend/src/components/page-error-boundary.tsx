@@ -23,7 +23,7 @@ export class PageErrorBoundary extends Component<
     if (this.props.hidden) return null
     return <section role="alert" data-testid="page-render-error" className="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-5">
       <h2 className="text-sm font-semibold">{this.props.label}暂时无法显示</h2>
-      <p className="text-xs text-muted-foreground">可以重试当前页面，或从侧边栏进入其他功能。正在执行的后台任务可在恢复后查看状态。</p>
+      <p className="text-xs text-muted-foreground">页面恢复后可查看后台任务状态。</p>
       <p className="font-mono text-xs text-muted-foreground">诊断编号：{this.state.diagnosticId}</p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="outline" onClick={() => void navigator.clipboard.writeText(this.state.diagnosticId).then(() => this.setState({ copied: true })).catch(() => this.setState({ copied: false }))}>{this.state.copied ? '已复制编号' : '复制诊断编号'}</Button>

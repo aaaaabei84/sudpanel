@@ -14,11 +14,15 @@ const draftOf=(game:VisibilityGame):GameDraft=>({
   aiLevel:game.aiLevel==null?'':String(game.aiLevel),peerUid:game.peerUid??'',runawayUid:game.runawayUid??'',
 })
 
-export function VisibilityGamePicker({options,selected,choose,locked,saved,onBusy,device}:{device:string|null;options:VisibilityOptions;selected:number|null;choose:(id:number|null)=>void;locked:boolean;saved:()=>void;onBusy:(busy:boolean)=>void}) {
+export function VisibilityGamePicker({options,selected,choose,locked,saved,onBusy,device}:{device:string|null;options:VisibilityOptions;selected:number[];choose:(ids:number[])=>void;locked:boolean;saved:()=>void;onBusy:(busy:boolean)=>void}) {
   const [search,setSearch]=useState(''),[editing,setEditing]=useState<VisibilityGame|null>(null)
   const [draft,setDraft]=useState<GameDraft|null>(null),[error,setError]=useState(''),[saving,setSaving]=useState(false),[calibrating,setCalibrating]=useState(false)
-  const games=options.games??[],current=games.find(game=>game.id===selected)
-  function open(game:VisibilityGame){choose(game.id);setEditing(game);setDraft(draftOf(game));setError('')}
+  const games = options.games ?? []
+  const visible = games.filter(game => (game.name + ' ' + (game.shortName ?? '')).toLowerCase().includes(search.trim().toLowerCase()))
+  const selectedSet = new Set(selected)
+  const byId = new Map(games.map(game => [game.id, game]))
+  const toggle = (id: number) => choose(selectedSet.has(id) ? selected.filter(item => item !== id) : [...selected, id])
+  function open(game:VisibilityGame){setEditing(game);setDraft(draftOf(game));setError('')}
   function close(){if(!saving&&!calibrating){setEditing(null);setDraft(null);setError('')}}
   function field(key:keyof GameDraft,label:string,placeholder='',numeric=false){
     return <label className="grid gap-1 text-sm">{label}<Input aria-label={'显隐游戏'+label} disabled={locked||saving} inputMode={numeric?'numeric':undefined} value={draft?.[key]??''} placeholder={placeholder} onChange={e=>setDraft(before=>before?{...before,[key]:e.target.value}:before)}/></label>
@@ -28,7 +32,7 @@ export function VisibilityGamePicker({options,selected,choose,locked,saved,onBus
     setError('')
     const number=(key:'humanCount'|'aiCount'|'aiLevel')=>draft[key].trim()===''?null:Number(draft[key])
     const counts={humanCount:number('humanCount'),aiCount:number('aiCount'),aiLevel:number('aiLevel')}
-    if(Object.values(counts).some(value=>value!=null&&(!Number.isSafeInteger(value)||value<0))){setError('人数和等级请填写非负整数，或留空沿用用例设置');return}
+    if(Object.values(counts).some(value=>value!=null&&(!Number.isSafeInteger(value)||value<0))){setError('人数和等级须为非负整数，留空时沿用用例设置');return}
     const text=(key:'roomId'|'machineUid'|'peerUid'|'runawayUid')=>draft[key].trim()||null
     setSaving(true);onBusy(true)
     try{
@@ -38,14 +42,23 @@ export function VisibilityGamePicker({options,selected,choose,locked,saved,onBus
     finally{setSaving(false);onBusy(false)}
   }
   return <>
-    <GameListCard games={games.filter(game=>(game.name+' '+(game.shortName??'')).toLowerCase().includes(search.toLowerCase()))}
-      total={games.length} selected={new Set(selected==null?[]:[selected])} toggle={id=>choose(id)} configure={open}
+    <GameListCard games={visible} total={games.length} selected={selectedSet} toggle={toggle} configure={open}
+      toolbar={<>
+        <Button type="button" size="sm" variant="outline" disabled={locked || saving || visible.every(game => selectedSet.has(game.id))}
+          onClick={() => choose([...selected, ...visible.filter(game => !selectedSet.has(game.id)).map(game => game.id)])}>{search.trim() ? '全选筛选结果' : '全选'}</Button>
+        <Button type="button" size="sm" variant="outline" disabled={locked || saving || !selected.length} onClick={() => choose([])}>清空</Button>
+      </>}
       configured={game=>!!(game.mgid||game.roomId||game.machineUid||game.humanCount!=null||game.aiCount!=null)}
       configurationTitle={game=>'显隐配置 · '+(game.shortName||game.name)} configurationTestId={game=>'visibility-game-config-'+game.id}
       disabled={locked||saving} testId="visibility-game-list"
       beforeList={<Input aria-label="筛选显隐游戏" placeholder="搜索游戏" value={search} onChange={e=>setSearch(e.target.value)}/>}
-      afterList={current&&<p className="text-xs text-muted-foreground">已选 {current.name} · mgid {current.mgid||'待配置'}</p>}
-      emptyMessage={games.length?'未找到匹配游戏':'游戏目录为空，请先在性能测试中维护游戏列表。'}/>
+      afterList={selected.length > 0 && <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer">查看测试顺序（{selected.length} 款游戏）</summary>
+        <ol className="mt-2 max-h-32 list-decimal space-y-1 overflow-auto pl-5">
+          {selected.map(id => <li key={id}>{byId.get(id)?.name ?? '已移除游戏'}</li>)}
+        </ol>
+      </details>}
+      emptyMessage={games.length?'未找到匹配游戏':'游戏列表为空，列表来源为性能测试。'}/>
     <Dialog open={editing!=null} onOpenChange={open=>{if(!open)close()}}><DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-xl"><DialogHeader><DialogTitle>显隐游戏配置 · {editing?.shortName||editing?.name}</DialogTitle></DialogHeader>
       <form className="space-y-4" onSubmit={e=>{e.preventDefault();void save()}}>
         <div className="grid gap-3 sm:grid-cols-2">

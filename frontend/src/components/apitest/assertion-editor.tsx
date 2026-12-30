@@ -20,8 +20,8 @@ export function AssertionEditor({ rows, onChange }: { rows: AssertionDraft[]; on
   const patch = (i: number, p: Partial<AssertionDraft>) => onChange(rows.map((r, k) => k === i ? { ...r, ...p } : r))
   return <div className="space-y-2">
     <div className="flex items-center justify-between"><Label>断言</Label><Button size="sm" variant="outline" type="button" onClick={() => onChange([...rows, { path: '', op: 'equals', expect: '' }])}><Plus className="size-3.5" />添加断言</Button></div>
-    <p className="text-xs text-muted-foreground">JSON 路径以响应根为起点，如 data.players[0].id；响应头名称不区分大小写；耗时单位为毫秒。文件属性路径可填 $response.bytes（字节数）、$response.sha256、$response.contentType；二进制不支持普通正文断言。</p>
-    {rows.length === 0 && <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">还没有断言，可点击「添加断言」配置校验。</p>}
+    <p className="text-xs text-muted-foreground">JSON 路径从响应根开始，如 data.players[0].id。响应头忽略大小写，耗时单位为毫秒。文件属性支持 $response.bytes、$response.sha256、$response.contentType。</p>
+    {rows.length === 0 && <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">暂无断言</p>}
     {rows.map((row, i) => {
       const source = assertionSource(row.path)
       return <div key={i} className="grid gap-2 sm:grid-cols-[110px_1fr_120px_1fr_auto]">

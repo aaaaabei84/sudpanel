@@ -30,6 +30,6 @@ export function ImportVariableMappingTable({ rows, choices, showSecrets, onChang
         <td className="max-w-64 break-all p-2 text-muted-foreground">{row.references.length ? <details><summary className="cursor-pointer">{row.references.length} 处</summary>{row.references.map(path => <code key={path} className="block">{path}</code>)}</details> : '没有直接引用'}</td>
       </tr>
     })}</tbody></table></div>
-    <p className="text-muted-foreground">这里只隐藏标记为密钥或名称符合敏感规则的变量。请求、备注与脚本原文仍可能含直接填写的凭据，请在分享前检查。</p>
+    <p className="text-muted-foreground">仅遮罩已识别的敏感变量。请求、备注和脚本仍可能包含明文凭据。</p>
   </section>
 }

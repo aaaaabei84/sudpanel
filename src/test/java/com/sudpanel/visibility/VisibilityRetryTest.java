@@ -57,6 +57,36 @@ class VisibilityRetryTest {
   }
  }
  ApiExec failure(String error,String metadata,Integer http){return new ApiExec(null,null,1L,"fixture",0,1,"POST","https://fixture",http,null,null,"ERROR","fixture error",10L,null,null,null,null,error,"now",null,metadata);}
+ @Test void refusedConnectRetriesOnceAndDeliversOnlyOnePayload()throws Exception{
+  int port;
+  try(var unused=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){port=unused.getLocalPort();}
+  var server=com.sun.net.httpserver.HttpServer.create();
+  var deliveries=new AtomicInteger();
+  server.createContext("/",exchange->{
+   String body=new String(exchange.getRequestBody().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+   if(body.equals("{}"))deliveries.incrementAndGet();
+   byte[] reply="{\"code\":0}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+   exchange.sendResponseHeaders(200,reply.length);exchange.getResponseBody().write(reply);exchange.close();
+  });
+  var db=new JdbcTemplate(new DriverManagerDataSource("jdbc:sqlite:"+dir.resolve("refused.db")));
+  var api=new ApiRepository(db);var runner=new ApiRunner(api,new CodeDictionary(api),"");
+  var request=spec("http://127.0.0.1:"+port+"/",3000);
+  var bound=new VisibilityScenes.Bound(request,runner.snapshotEnvironment(request,1L));
+  var plan=new VisibilityScenes.Prepared(List.of(bound),List.of(),bound,null,Map.of(),"");
+  var receipts=new ArrayList<VisibilityScenes.Step>();
+  try{
+   scenes(runner,db,api).send(List.of(bound),plan,()->{},ignored->{},step->{
+    receipts.add(step);
+    if(step.retryPlanned()){
+     try{server.bind(new InetSocketAddress("127.0.0.1",port),1);}catch(IOException e){throw new UncheckedIOException(e);}
+     server.start();
+    }
+   });
+   assertEquals(2,receipts.size());assertTrue(receipts.getFirst().error().startsWith("ConnectException:"));
+   assertTrue(receipts.getFirst().retryPlanned());assertEquals("PASS",receipts.getLast().verdict());
+   assertEquals(1,deliveries.get());
+  }finally{server.stop(0);}
+ }
  @Test void ambiguousTimeoutAndCertificateFailureNeverReplay(){
   var db=new JdbcTemplate(new DriverManagerDataSource("jdbc:sqlite:"+dir.resolve("no-retry.db")));var api=new ApiRepository(db);
   for(var failure:List.of(failure("HttpTimeoutException: timeout","{}",null),failure("SSLHandshakeException: PKIX","{}",null),failure("IOException: reset","{}",null),failure("SSLHandshakeException: Remote host terminated the handshake","{\"retryableTlsHandshake\":true}",302))){

@@ -21,14 +21,14 @@ import type { PerfRun, RunListItem, ApiBatch } from '@/types'
 // 它收进了 mgtoapp 页的「测试点管理」弹窗。这里少一项，侧边栏（App.tsx 的 NAV）也要同步少一项。
 export type NavPage = 'verify' | 'apptomg' | 'mgtoapp' | 'perf' | 'monitor' | 'apitest' | 'logcat'
 
-const ENTRIES: { page: NavPage; label: string; desc: string; icon: typeof Gamepad2 }[] = [
+const ENTRIES: { page: NavPage; label: string; icon: typeof Gamepad2 }[] = [
   // 2026-10-14（需求 #89）：apptomg / mgtoapp 折叠成一项「上报校验」——
   // 它们是同一个校验的两个方向，各占一个入口只会让侧边栏更长、还得每次先分辨方向。
-  { page: 'verify', label: '功能走查', desc: 'APP→MG / MG→APP：统一选点、人工操作与证据判定', icon: ListChecks },
-  { page: 'perf', label: '性能测试', desc: '压测 / 异常时序，采样与判定', icon: Gauge },
-  { page: 'monitor', label: '实时性能监测', desc: '单独采样 CPU、总内存与六个内存分项', icon: Activity },
-  { page: 'apitest', label: '接口测试', desc: '接口用例、返回码释义、定时与批量', icon: Plug },
-  { page: 'logcat', label: '上报查询', desc: '实时查看手机上报日志，可按关键字与级别筛', icon: ScrollText },
+  { page: 'verify', label: '功能走查', icon: ListChecks },
+  { page: 'perf', label: '性能测试', icon: Gauge },
+  { page: 'monitor', label: '实时性能监测', icon: Activity },
+  { page: 'apitest', label: '接口测试', icon: Plug },
+  { page: 'logcat', label: '上报查询', icon: ScrollText },
 ]
 
 function fmtTime(iso?: string | null): string {
@@ -111,7 +111,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: NavPage, sele
           </Button>
         </CardHeader>
         {(devicesError || deviceStatusHint(devices) || devicesRefreshing || lastUpdated != null) && <CardContent className="space-y-1 pb-3 pt-0 text-xs">
-          {devicesError ? <p role="status" data-testid="dashboard-device-error" className="text-amber-700 dark:text-amber-400">设备查询失败：{devicesError}。请检查 ADB 和 USB 连接后重试。</p> : <p data-testid="dashboard-device-hint" className="text-muted-foreground">{deviceStatusHint(devices) || (devicesRefreshing && lastUpdated == null ? '正在检查设备…' : '设备连接正常')}</p>}
+          {devicesError ? <p role="status" data-testid="dashboard-device-error" className="text-amber-700 dark:text-amber-400">设备查询失败：{devicesError}。</p> : <p data-testid="dashboard-device-hint" className="text-muted-foreground">{deviceStatusHint(devices) || (devicesRefreshing && lastUpdated == null ? '正在检查设备…' : '设备连接正常')}</p>}
           {lastUpdated != null && <p className="text-muted-foreground">最近检查 {formatDeviceCheckedAt(lastUpdated)} · 页面可见时每 5 秒检查</p>}
         </CardContent>}
         <CardContent className="grid gap-4 md:grid-cols-3">
@@ -194,7 +194,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: NavPage, sele
         {devices.length === 0 && !devicesError && (
           <CardContent className="pt-0">
             <div className="rounded-xl border border-dashed border-border/80 p-5 text-sm text-muted-foreground text-center">
-              未检测到设备：确认手机已开启 USB 调试并授权，然后点「刷新设备」。
+              未检测到设备。连接需要 USB 调试及设备授权。
             </div>
           </CardContent>
         )}
@@ -208,7 +208,6 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: NavPage, sele
             key={e.page}
             icon={e.icon}
             title={e.label}
-            desc={e.desc}
             onClick={() => onNavigate(e.page)}
           />
         ))}

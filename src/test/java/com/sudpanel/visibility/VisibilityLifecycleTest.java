@@ -54,6 +54,39 @@ class VisibilityLifecycleTest {
         for(JsonNode operation:run.path("configurationOperations"))if(phase.equals(operation.path("phase").asText()))return operation;
         throw new AssertionError("missing configuration operation: "+phase);
     }
+    @Test void multipleGamesVisitEachConfiguredRoundBeforeChangingSettings() throws Exception {
+        var service=service();
+        var scenes=mock(VisibilityScenes.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"scenes",scenes);
+        when(scenes.freezeTogether(any())).thenAnswer(call->call.<java.util.function.Supplier<?>>getArgument(0).get());
+        when(scenes.game(11)).thenReturn(new VisibilityScenes.Game(11,"fixture entry","A","","","",null,null,null,""));
+        when(scenes.game(22)).thenReturn(new VisibilityScenes.Game(22,"other entry","B","","","",null,null,null,""));
+        var input=new VisibilityService.Start("fixture-device",List.of("join"),null,null,null,List.of(22L,11L));
+        var id=service.start(input).path("id").asText();
+        var done=settled(service,id);
+        assertThat(done.path("status").asText()).as(done.path("notice").asText()).isEqualTo("COMPLETED");
+        assertThat(phone.visits).containsExactly("other entry","fixture entry","other entry","fixture entry",
+                "other entry","fixture entry","other entry","fixture entry");
+        assertThat(phone.configurationOpensAtEntry).containsExactly(1,1,2,2,3,3,3,3);
+        assertThat(done.path("results")).hasSize(2);
+        for(var row:done.path("results")){
+            long game=row.path("gameId").asLong();String title=game==22?"other entry":"fixture entry";
+            assertThat(row.path("id").asText()).isEqualTo("g"+game+"-join");
+            for(var variant:List.of("baseline","hidden")){
+                var evidence=row.path(variant);assertThat(evidence.path("configStatus").asText()).isEqualTo("MATCH");
+                var raw=json.readTree(Files.readAllBytes(service.file(id,evidence.path("configFile").asText())));
+                assertThat(raw.path("gameMarker").asText()).isEqualTo(title);
+                assertThat(raw.path("ui").path("join_btn").path("hide").asBoolean()).isEqualTo(variant.equals("hidden"));
+            }
+            assertThat(Files.readString(service.file(id,"g"+game+"-restored-config.json")))
+                    .isEqualTo(Files.readString(service.file(id,"g"+game+"-original-config.json")));
+        }
+        var updated=service.review(id,new VisibilityService.Review("g22-join","PASS","B",done.path("revision").asLong()));
+        assertThat(updated.path("results").get(0).path("verdict").asText()).isEqualTo("PASS");
+        assertThat(updated.path("results").get(1).path("verdict").asText()).isEqualTo("PENDING");
+        assertThat(phone.actual.get("join_btn")).isTrue();
+    }
+
     @Test void soundOpensMenuBeforeBothEvidenceScreenshots()throws Exception{
         var captured=new ArrayList<String>();
         doAnswer(c->{
@@ -230,7 +263,8 @@ class VisibilityLifecycleTest {
         final List<Integer> configurationOpensAtEntry=new ArrayList<>();final List<String> changedFields=new ArrayList<>();final Map<Integer,Integer> logReadsByEntry=new HashMap<>();
         int delayedExitDumps;boolean failGameDump,corruptHiddenVolume,failedLogOnce;int failLogEntry,driftOnEntry;String disturbAfterCommitField;
         FakeDevice(){VisibilityEvidence.FIELDS.forEach(f->actual.put(f,false));actual.put("join_btn",true);}
-        ObjectNode config(){var n=json.createObjectNode();n.put("volume",100);ObjectNode ui=n.putObject("ui");actual.forEach((k,v)->ui.putObject(k).put("hide",v).put("custom",false));return n;}
+        String currentGame="fixture entry";final List<String> visits=new ArrayList<>();
+        ObjectNode config(){var n=json.createObjectNode();n.put("gameMarker",currentGame);n.put("volume",100);ObjectNode ui=n.putObject("ui");actual.forEach((k,v)->ui.putObject(k).put("hide",v).put("custom",false));return n;}
         AdbClient.ExecResult raw(List<String> args)throws Exception {
             String joined=String.join(" ",args),out="";
             if(joined.contains("date +%s.%N")){tick++;out=tick+".000000\n"+tick+".000000 0.000000\nfixture-boot\n";}
@@ -243,7 +277,7 @@ class VisibilityLifecycleTest {
         void tap(int x,int y)throws Exception {
             if(page.equals("LIST")){
                 if(x==100&&y==40){page="CONFIG";configurationOpens++;draft=new LinkedHashMap<>(actual);return;}
-                if(x==100&&y==100){page="GAME";menuOpen=false;entries++;if(entries==driftOnEntry)actual.put("join_btn",true);configurationOpensAtEntry.add(configurationOpens);String p=tick+".000000 11 7 I Fixture: ";var snapshot=config();if(corruptHiddenVolume&&entries==3)snapshot.put("volume",99);entryLogs=p+"onGetGameCfg\n"+p+"getGameCfg success "+json.writeValueAsString(snapshot)+"\n"+p+"mg_common_game_load_percent {\"percent\":100,\"code\":0}\n";return;}
+                if((x==100||x==300)&&y==100){currentGame=x==300?"other entry":"fixture entry";visits.add(currentGame);page="GAME";menuOpen=false;entries++;if(entries==driftOnEntry)actual.put("join_btn",true);configurationOpensAtEntry.add(configurationOpens);String p=tick+".000000 11 7 I Fixture: ";var snapshot=config();if(corruptHiddenVolume&&entries==3)snapshot.put("volume",99);entryLogs=p+"onGetGameCfg\n"+p+"getGameCfg success "+json.writeValueAsString(snapshot)+"\n"+p+"mg_common_game_load_percent {\"percent\":100,\"code\":0}\n";return;}
             }else if(page.equals("GAME")&&x==20&&y==20){page=delayedExitDumps>0?"EXITING":"LIST";return;}
             else if(page.equals("GAME")&&x==100&&y==20){menuOpen=true;menuTaps++;return;}
             else if(page.equals("CONFIG")){
@@ -262,7 +296,7 @@ class VisibilityLifecycleTest {
         }
         String xml(){
             StringBuilder b=new StringBuilder("<hierarchy><node package=\"example.fixture\">");
-            if(page.equals("LIST")){b.append(node("游戏配置",90,30,110,50)).append(node("fixture entry",90,90,110,110));}
+            if(page.equals("LIST")){b.append(node("游戏配置",90,30,110,50)).append(node("fixture entry",90,90,110,110)).append(node("other entry",290,90,310,110));}
             else if(page.equals("GAME")||page.equals("EXITING")){
                 b.append("<node package='example.fixture' resource-id='example.fixture:id/fixture_board'/>");
                 b.append("<node package='example.fixture' resource-id='example.fixture:id/fixture_exit' clickable='true' enabled='true' bounds='[10,10][30,30]'/>");

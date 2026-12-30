@@ -71,12 +71,12 @@ export function PerfLiveMonitor({ monitor, error, active = true, historical = fa
         <span>{historical ? '片段末次采样' : '最新采样'} {timestamp}</span>{!historical && <span>每 250 毫秒刷新画面</span>}
         {live && <span data-testid="monitor-live-count">显示 {points.length} / 累计 {live.totalSamples} 点</span>}
       </div>
-      {paused && <p className="text-xs text-amber-600 dark:text-amber-400" role="status">画面已冻结；暂停画面不会改变后台监测的启停状态。点击“继续更新”查看最新数据。</p>}
+      {paused && <p className="text-xs text-amber-600 dark:text-amber-400" role="status">画面已暂停，后台监测状态保持不变。</p>}
       {!paused && (error || waitingDevice || waitingApp || stale) && <p className="text-xs text-amber-600 dark:text-amber-400" role="status">{error ? '当前保留最后成功读取的数据，恢复连接后自动更新。' : waitingDevice ? '设备重连前不产生新采样，图中保留的是断连前的数据。' : waitingApp ? '等待目标应用进程，图中保留的是此前数据；进程变化后重新开始绘图。' : '采样暂未更新，图中保留的是最后收到的值。'}</p>}
     </CardHeader>
     {expanded && active && <CardContent className="space-y-4">
       {points.length === 0 ? <div className="rounded-xl border border-dashed px-4 py-6 text-sm text-muted-foreground" data-testid="monitor-live-empty">
-        选择设备和应用后点击“开始监测”。应用进程运行时，CPU、总内存及六个内存分项会自动更新。
+        暂无采样数据
       </div> : <>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {[
@@ -111,7 +111,7 @@ export function PerfLiveMonitor({ monitor, error, active = true, historical = fa
             {LIVE_MEMORY.map(dim => <Line key={dim.key} type="linear" dataKey={dim.key} name={dim.name} stroke={dim.color} strokeWidth={dim.key === 'native' ? 2 : 1.5} dot={points.length === 1} connectNulls={false} isAnimationActive={false} />)}
           </LineChart></ResponsiveContainer></div>
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">横轴：{xLabel}（只标开始与结束，悬停看相对时间）。{historical ? '正在查看已保存记录的当前片段，可用上方翻页查看其它采样；时间从本次开始或清空时计算。' : `画面显示当前进程最近 ${live?.capacity ?? 300} 个点；本次完整记录另外保留，可点击“保存本次记录”。重新开始、清空或进程变化后画面重新计数。`}整机 CPU 按每点在线核数换算；单核口径可以超过 100%，无核数时整机值显示“未采到”。内存缺项留空，各分项不强制凑齐总 PSS。</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">横轴：{xLabel}。{historical ? '当前片段从开始或清空时计时。' : `显示当前进程最近 ${live?.capacity ?? 300} 点，完整采样另存。`}整机 CPU 按在线核数换算，单核口径可超过 100%。缺失值留空。</p>
       </>}
     </CardContent>}
   </Card>

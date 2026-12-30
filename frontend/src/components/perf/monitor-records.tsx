@@ -57,13 +57,13 @@ export function MonitorRecords({ open, onOpenChange }: { open: boolean; onOpenCh
       <div className="flex flex-wrap items-center gap-2">
         {selected && <Button size="sm" variant="outline" onClick={() => { setSelected(null); setDetail(null) }}><ArrowLeft className="mr-1 h-3.5 w-3.5" />返回记录列表</Button>}
         <Button size="sm" variant="outline" disabled={loading} onClick={() => setRevision(value => value + 1)}><RefreshCw className="mr-1 h-3.5 w-3.5" />刷新</Button>
-        <span className="text-xs text-muted-foreground">记录保存在本机，重启后仍可查看，完整数据备份会一并保留。</span>
+        <span className="text-xs text-muted-foreground">完整数据备份包含监测记录。</span>
       </div>
       {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
       {loading && <p role="status" className="text-sm text-muted-foreground">正在读取监测记录…</p>}
       <div className="min-h-0 flex-1 overflow-y-auto pr-1">
         {!selected && page && <div className="space-y-3" data-testid="monitor-record-list">
-          {page.records.length === 0 && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">还没有监测记录。开始监测后会自动保存，也可以命名保存一个快照。</p>}
+          {page.records.length === 0 && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">暂无监测记录</p>}
           {page.records.map(record => <div key={record.id} className="flex flex-wrap items-center gap-3 rounded-xl border p-3" data-testid="monitor-record-row">
             <div className="min-w-0 flex-1 space-y-1">
               <p className="break-words font-semibold">{record.autoSaved ? `自动监测 · ${monitorTime(record.startedAt)}` : record.gameName}</p>

@@ -35,7 +35,7 @@ export function SchemaHelper({ onAppend }: { onAppend: (schema: string) => void 
   }
   return <details className="space-y-2 rounded border p-3 text-xs">
     <summary className="cursor-pointer font-medium">从 OpenAPI 提取响应 Schema</summary>
-    <p className="text-muted-foreground">读取本机 OpenAPI 3.0 / 3.1 JSON，指定响应后添加结构断言。此操作不发送业务请求。</p>
+    <p className="text-muted-foreground">支持 OpenAPI 3.0 / 3.1 JSON。</p>
     <input type="file" accept=".json,application/json" aria-label="选择OpenAPI Schema来源文件" disabled={busy} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void load(file) }} />
     <textarea aria-label="OpenAPI Schema来源内容" className="h-24 w-full rounded border bg-background p-2 font-mono" placeholder="选择文件或粘贴 OpenAPI JSON" value={document} onChange={event => { invalidate(); setDocument(event.target.value) }} />
     <div className="grid gap-2 sm:grid-cols-[90px_1fr_120px]">

@@ -47,6 +47,6 @@ export async function waitForTransfer(id: string, signal: AbortSignal, onStatus:
       if (signal.aborted) { signal.removeEventListener('abort', abort); abort() }
     })
   }
-  throw new Error('暂时无法确认本次导入结果。请重新检查状态，不要重复上传；平台仍会保留本次导入编号。')
+  throw new Error('导入结果待确认，导入编号已保留，可重新查询状态。')
 }
 export const formatBytes = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 ** 2).toFixed(1)} MiB`

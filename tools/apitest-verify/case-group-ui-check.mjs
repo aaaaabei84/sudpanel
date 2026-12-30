@@ -93,7 +93,7 @@ try {
   await wait(`!document.querySelector('[data-testid=case-group-env-bar]').closest('[role=dialog]').getAnimations().some(animation=>animation.playState==='running')`)
   check('真实分组提供多选，全选不含全部与未分组', await ev(`document.querySelectorAll('[data-testid^="case-group-pick-"]').length===3`))
   const geometry = await ev(`(()=>{const element=document.querySelector('[data-testid=case-group-env-bar]'),rect=element.getBoundingClientRect();return {top:rect.top,height:rect.height,next:element.nextElementSibling.getBoundingClientRect().top}})()`)
-  check('全部不提供环境绑定', await ev(`!document.querySelector('[data-testid=case-group-env]')&&document.querySelector('[data-testid=case-group-env-bar]').textContent.includes('按各用例所属分组')`))
+  check('全部不提供环境绑定', await ev(`!document.querySelector('[data-testid=case-group-env]')&&document.querySelector('[data-testid=case-group-env-bar]').textContent.includes('沿用各用例分组')`))
   await group('未分组')
   await wait(`!!document.querySelector('[data-testid=case-group-env]')`)
   check('未分组可选择环境，默认沿用默认环境', await ev(`document.querySelector('[data-testid=case-group-env]').value===''&&!document.querySelector('[data-testid=case-group-env]').disabled`))

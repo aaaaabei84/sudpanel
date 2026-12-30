@@ -126,7 +126,7 @@ export function PointManageDialog({
     if (!row) return
     const state = row.state.trim()
     if (!state) {
-      toast.error('state 不能为空（它是过滤关键字，空了这条测试点筛不出日志）')
+      toast.error('state 不能为空')
       return
     }
     patchRow(key, { saving: true })
@@ -254,7 +254,7 @@ export function PointManageDialog({
             <>
               <PointTable
                 title="游戏态"
-                hint="state 是过滤日志用的关键字；测试点名称为界面上显示的名字"
+                hint="日志按 state 匹配"
                 rows={rows.filter((r) => r.group === GAME_GROUP)}
                 confirmKey={confirmKey}
                 onUpdate={updateRow}
@@ -265,7 +265,7 @@ export function PointManageDialog({
               />
               <PointTable
                 title="玩家态"
-                hint="两个分组各自独立，同名 state 互不影响"
+                hint="不同分组可使用同名 state"
                 rows={rows.filter((r) => r.group === PLAYER_GROUP)}
                 confirmKey={confirmKey}
                 onUpdate={updateRow}
@@ -279,9 +279,6 @@ export function PointManageDialog({
         </div>
 
         <DialogFooter className="shrink-0">
-          <p className="mr-auto text-xs text-muted-foreground">
-            改完记得点这一行右边的保存 —— 关掉弹窗时若有没保存的内容会拦一下。
-          </p>
           <Button variant="outline" onClick={() => handleOpenChange(false)}>
             关闭
           </Button>

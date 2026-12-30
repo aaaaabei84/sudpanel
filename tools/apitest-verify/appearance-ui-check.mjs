@@ -866,7 +866,7 @@ try {
   await check('切换深色后输入层仍透明，高亮层与真实输入保持一致', highlightLayers)
   const darkReadability = await ev(`(()=>{
     const d=document.querySelector('#quick-body').closest('[data-slot="dialog-content"]'),h=d.querySelector('[data-slot="dialog-title"]'),b=d.querySelector('[data-testid="quick-send"]'),input=d.querySelector('input[aria-label="请求名称"]'),url=d.querySelector('input[aria-label="请求地址"]'),urlText=url.previousElementSibling.querySelector('span:last-child');
-    const normal=[...d.querySelectorAll('span')].find(e=>e.textContent.includes('草稿自动保存到本机加密库'));
+    const normal=[...d.querySelectorAll('span')].find(e=>e.textContent.includes('草稿在本机加密保存'));
     const ctx=new OffscreenCanvas(1,1).getContext('2d');
     const rgba=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);const p=ctx.getImageData(0,0,1,1).data;return[p[0]/255,p[1]/255,p[2]/255,p[3]/255]};
     const blend=(a,b)=>a.slice(0,3).map((x,i)=>x*a[3]+b[i]*(1-a[3])).concat(1);

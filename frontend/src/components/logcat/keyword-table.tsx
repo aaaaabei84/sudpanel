@@ -6,7 +6,7 @@ import type { LogcatKeyword } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
 const KEYWORD_COLUMNS = 'grid grid-cols-[32%_minmax(0,1fr)_14rem]'
 
@@ -43,8 +43,8 @@ export function KeywordTable({ open, mode, currentKeyword, rows, onRows, onSelec
   const save = async () => {
     if (operation.current || loadingRef.current || !draft.keyword.trim()) return
     const keyword = draft.keyword.trim()
-    if (keyword.length > 200) { setError('关键字最多200个字符，请缩短后再保存'); return }
-    if (rows.some(row => row.keyword === keyword && row.id !== editing)) { setError('该关键字已存在，请编辑已有条目'); return }
+    if (keyword.length > 200) { setError('关键字最多 200 个字符'); return }
+    if (rows.some(row => row.keyword === keyword && row.id !== editing)) { setError('关键字已存在'); return }
     ++generation.current
     operation.current = true; setBusy(true); setError('')
     try {
@@ -75,8 +75,8 @@ export function KeywordTable({ open, mode, currentKeyword, rows, onRows, onSelec
     onSelect(row.keyword); onOpenChange(false)
   }
   return <Dialog open={open} onOpenChange={value => { if (!operation.current) onOpenChange(value) }}>
-    <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-3xl" data-testid="logcat-keyword-menu" data-keyword-loading={loading && !busy ? 'true' : undefined} aria-busy={loading || busy} showCloseButton={!busy}>
-      <DialogHeader><DialogTitle>{mode === 'select' ? '选择关键字' : '关键字表'}</DialogTitle><DialogDescription>关键字与备注保存在本机，选择后立即用于过滤；改表不会清空采集日志。</DialogDescription></DialogHeader>
+    <DialogContent aria-describedby={undefined} className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-3xl" data-testid="logcat-keyword-menu" data-keyword-loading={loading && !busy ? 'true' : undefined} aria-busy={loading || busy} showCloseButton={!busy}>
+      <DialogHeader><DialogTitle>{mode === 'select' ? '选择关键字' : '关键字表'}</DialogTitle></DialogHeader>
       <div className="flex flex-wrap gap-2"><Input value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索关键字或备注" aria-label="搜索关键字" className="min-w-0 flex-1" /><Button variant="outline" data-keyword-read-lock disabled={busy || loading} onClick={() => void reload()}>刷新</Button><Button variant="outline" data-keyword-read-lock disabled={busy || loading} onClick={() => { setEditing(null); setDraft({ keyword: '', note: '' }) }}>新增</Button></div>
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       {/* 读取状态固定占位，避免每次刷新先撑高居中窗口、随后又收回。 */}
@@ -99,7 +99,7 @@ export function KeywordTable({ open, mode, currentKeyword, rows, onRows, onSelec
             </div></div>
           </div>)}</div>
         </div>
-        {filtered.length === 0 && <p className="p-3 text-xs text-muted-foreground">{loading ? '正在读取关键字…' : search ? '没有匹配的关键字' : '暂无关键字，可在下方新增。'}</p>}
+        {filtered.length === 0 && <p className="p-3 text-xs text-muted-foreground">{loading ? '正在读取关键字…' : search ? '没有匹配的关键字' : '暂无关键字'}</p>}
       </div>
       <fieldset disabled={busy || loading} className="grid shrink-0 gap-2 rounded border p-3 sm:grid-cols-2"><div className="space-y-1"><Label htmlFor="keyword-table-name">{editing == null ? '新增关键字' : '编辑关键字'}</Label><Input id="keyword-table-name" data-keyword-read-lock value={draft.keyword} maxLength={200} onChange={e => setDraft(d => ({ ...d, keyword: e.target.value }))} /></div><div className="space-y-1"><Label htmlFor="keyword-table-note">备注（可选）</Label><Input id="keyword-table-note" data-keyword-read-lock value={draft.note} maxLength={200} data-testid="logcat-keyword-note" onChange={e => setDraft(d => ({ ...d, note: e.target.value }))} /></div><div className="flex gap-2 sm:col-span-2"><Button size="sm" data-keyword-read-lock={draft.keyword.trim() ? true : undefined} disabled={!draft.keyword.trim()} data-testid="logcat-keyword-save" onClick={() => void save()}>{busy ? '保存中…' : '保存关键字'}</Button>{editing != null && <Button size="sm" variant="outline" data-keyword-read-lock onClick={() => { setEditing(null); setDraft({ keyword: '', note: '' }) }}>取消编辑</Button>}</div></fieldset>
       <DialogFooter><Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>关闭</Button></DialogFooter>

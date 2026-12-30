@@ -36,7 +36,11 @@ try{
  const saved=(await api('/api/visibility/options')).games.find(g=>g.id===game.id)
  check('标签保存逃跑UID与本机参数',saved.runawayUid==='fixture-escape-ai'&&saved.machineUid==='fixture-self'&&saved.roomId==='fixture-room')
  const setCase=async(name)=>{await ev(`(()=>{const l=[...document.querySelectorAll('label')].find(l=>l.textContent.trim().startsWith(${JSON.stringify(name)}));if(!l)throw Error('case missing');l.querySelector('[role=checkbox]').dataset.fixtureCase='target'})()`);await click('[data-fixture-case=target]');await ev("document.querySelector('[data-fixture-case=target]')?.removeAttribute('data-fixture-case')")}
- const confirmState="(()=>{const l=[...document.querySelectorAll('label')].find(l=>l.textContent.includes('已核对当前游戏'));const b=l?.querySelector('[role=checkbox]');return b?b.disabled:null})()"
+ // 本专项只验证队长/逃跑绑定。基础 READY / JOINED 的独立动作绑定另有专项覆盖。
+ await setCase('退出与准备');await setCase('开始游戏')
+ const gameCheck='[aria-label="选择 '+game.name+'"]'
+ if(await ev("document.querySelector("+JSON.stringify(gameCheck)+")?.getAttribute('aria-checked')==='false'"))await click(gameCheck)
+ const confirmState="(()=>{const l=[...document.querySelectorAll('label')].find(l=>l.textContent.includes('已核对所选游戏'));const b=l?.querySelector('[role=checkbox]');return b?b.disabled:null})()"
  await setCase('大厅队长标识');await wait(confirmState+'===false');check('未选逃跑时缺逃跑绑定不阻其它场景',true)
  await setCase('对局内逃跑玩家标识');await wait(confirmState+'===true');check('选逃跑时要求其专用绑定',true)
  await clickText('管理用例与环境');await wait("!!document.querySelector('[aria-label=\"管理组内玩家逃跑用例\"]')")

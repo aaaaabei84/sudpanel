@@ -146,8 +146,8 @@ export function MonitorPage({ active = true }: { active?: boolean }) {
   const start = async () => {
     if (operation.current || uncertain || statusError || snapshot.current == null || isMonitorActive(snapshot.current.status)) return
     const target = packageName.trim()
-    if (!devices.some(item => item.serial === device && item.status === 'device')) { setControlError('请先选择在线设备'); return }
-    if (!validPackage(target)) { setControlError('请输入完整应用包名，例如 com.example.game'); return }
+    if (!devices.some(item => item.serial === device && item.status === 'device')) { setControlError('未选择在线设备'); return }
+    if (!validPackage(target)) { setControlError('应用包名格式无效（示例 com.example.game）'); return }
     if (operation.current || isMonitorActive(snapshot.current?.status)) return
     const generation = beginControl('start')
     setAttempt(value => value + 1)
@@ -156,7 +156,7 @@ export function MonitorPage({ active = true }: { active?: boolean }) {
       if (mounted.current && generation === epoch.current) applyState(next)
     } catch (error) {
       if (mounted.current && generation === epoch.current) {
-        setControlError(`开始监测未确认：${error instanceof Error ? error.message : String(error)}。正在重新读取后台状态，请勿重复开始。`)
+        setControlError(`开始监测未确认：${error instanceof Error ? error.message : String(error)}。正在读取后台状态。`)
         setUncertain(true)
       }
     } finally { finishControl(generation) }
@@ -182,7 +182,7 @@ export function MonitorPage({ active = true }: { active?: boolean }) {
     if (operation.current || uncertain || !current?.sessionId || isMonitorActive(current.status)) return
     const generation = beginControl('resume')
     try { const next = await monitorApi.resume(current.sessionId); if (mounted.current && generation === epoch.current) applyState(next) }
-    catch (error) { if (mounted.current && generation === epoch.current) { setControlError(`继续监测未确认：${error instanceof Error ? error.message : String(error)}。正在读取后台状态，请勿重复操作。`); setUncertain(true) } }
+    catch (error) { if (mounted.current && generation === epoch.current) { setControlError(`继续监测未确认：${error instanceof Error ? error.message : String(error)}。正在读取后台状态。`); setUncertain(true) } }
     finally { finishControl(generation) }
   }
 
@@ -229,7 +229,6 @@ export function MonitorPage({ active = true }: { active?: boolean }) {
           <CardTitle className="flex items-center gap-2 text-base"><Activity className="h-4 w-4 text-primary" />采样控制</CardTitle>
           <Badge variant={activeSession ? 'default' : 'outline'} data-testid="monitor-state">{status ? statusNames[status] : '读取状态中'}</Badge>
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">单独查看目标应用的 CPU 和内存。请自行在手机打开应用；切换平台页面后采样继续。</p>
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="grid gap-3 md:grid-cols-[minmax(10rem,1fr)_minmax(12rem,2fr)_10rem]">
@@ -258,17 +257,17 @@ export function MonitorPage({ active = true }: { active?: boolean }) {
           {defaultPackage && <Button variant="ghost" size="sm" disabled={locked} onClick={() => setPackageName(defaultPackage)}>使用默认应用</Button>}
         </div>
         {optionsLoading && <p role="status" className="text-xs text-muted-foreground">正在读取应用列表，可直接输入包名。</p>}
-        <p className="text-xs text-muted-foreground" data-testid="monitor-sampling-rate">最近实测采样间隔：<span data-testid="monitor-actual-interval">{actualIntervalMs == null ? '待取得相邻采样点' : `${actualIntervalMs.toFixed(0)}ms`}</span> · 最近实测频率：<span data-testid="monitor-actual-rate">{actualIntervalMs == null ? '—' : `${(1000 / actualIntervalMs).toFixed(2)}次/秒`}</span>。采样较慢时按实际值展示。</p>
-        <p className="text-xs leading-relaxed text-muted-foreground" data-testid="monitor-record-status">本次完整记录 {recordedCount.toLocaleString()} 点 · 监测时间 {monitorDuration(monitor?.recordDurationMs)}{monitor?.recordStartedAt ? ` · 开始于 ${monitorTime(monitor.recordStartedAt)}` : ''}。最多 {(monitor?.recordCapacity ?? 120000).toLocaleString()} 点（每秒4次约8小时20分），达到上限自动停止并保存完整记录。采样时约每秒增量自动保存；重新开始、清空曲线或退出平台后，已落盘数据仍可从历史记录查看。</p>
+        <p className="text-xs text-muted-foreground" data-testid="monitor-sampling-rate">最近实测采样间隔：<span data-testid="monitor-actual-interval">{actualIntervalMs == null ? '待取得相邻采样点' : `${actualIntervalMs.toFixed(0)}ms`}</span> · 最近实测频率：<span data-testid="monitor-actual-rate">{actualIntervalMs == null ? '—' : `${(1000 / actualIntervalMs).toFixed(2)}次/秒`}</span></p>
+        <p className="text-xs leading-relaxed text-muted-foreground" data-testid="monitor-record-status">本次完整记录 {recordedCount.toLocaleString()} 点 · 监测时间 {monitorDuration(monitor?.recordDurationMs)}{monitor?.recordStartedAt ? ` · 开始于 ${monitorTime(monitor.recordStartedAt)}` : ''}。最多 {(monitor?.recordCapacity ?? 120000).toLocaleString()} 点，达上限后自动保存并停止。</p>
         {(monitor?.threadEvidenceCount ?? 0)>0 && <p className="text-sm">CPU 超限线程取证 {monitor?.threadEvidenceCount} 段，可在历史记录的 HTML 报告或结果包中查看。</p>}
-        {monitor?.autoRecordId && <p className="text-xs text-muted-foreground" data-testid="monitor-persisted-status">已自动保存 {(monitor.persistedSampleCount ?? 0).toLocaleString()} / {recordedCount.toLocaleString()} 点{monitor.lastSavedAt ? ` · 最近保存 ${monitorTime(monitor.lastSavedAt)}` : ''}。突然断电或强制退出可能损失最后尚未落盘的少量采样。</p>}
+        {monitor?.autoRecordId && <p className="text-xs text-muted-foreground" data-testid="monitor-persisted-status">已自动保存 {(monitor.persistedSampleCount ?? 0).toLocaleString()} / {recordedCount.toLocaleString()} 点{monitor.lastSavedAt ? ` · 最近保存 ${monitorTime(monitor.lastSavedAt)}` : ''}</p>}
         {savedMessage && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-400" data-testid="monitor-save-success">{savedMessage}</p>}
         {optionsError && <p role="status" className="text-xs text-amber-700 dark:text-amber-400" data-testid="monitor-options-error">应用列表读取失败：{optionsError}。仍可手动输入包名。</p>}
-        {statusError && <p role="alert" className="text-xs text-destructive" data-testid="monitor-status-error">状态读取失败：{statusError}。将自动重试；已接管的监测与停止入口保留。</p>}
+        {statusError && <p role="alert" className="text-xs text-destructive" data-testid="monitor-status-error">状态读取失败：{statusError}。将自动重试；当前监测可继续或停止。</p>}
         {controlError && <p role="alert" className="text-xs text-destructive" data-testid="monitor-control-error">{controlError}</p>}
         {monitor?.message && <p role="status" className="break-words text-xs text-muted-foreground" data-testid="monitor-message">{monitor.message}</p>}
-        {activeSession && <p className="break-all text-xs text-muted-foreground">正在监测 {monitor?.device} · {monitor?.packageName}。停止前设置已锁定，顶部切换设备不会改变本次监测对象。</p>}
-        {monitor?.status === 'STOPPED' && <p className="text-xs text-muted-foreground">采样已停止，数据和曲线保留。“继续监测”接续此记录；“开始监测”新建记录，旧记录保留在历史中。</p>}
+        {activeSession && <p className="break-all text-xs text-muted-foreground">正在监测 {monitor?.device} · {monitor?.packageName}。监测中设置锁定。</p>}
+        {monitor?.status === 'STOPPED' && <p className="text-xs text-muted-foreground">继续监测将接续本条记录。</p>}
       </CardContent>
     </Card>
     <PerfLiveMonitor key={`${monitor?.sessionId ?? 'idle'}:${attempt}`} monitor={busy === 'start' ? null : monitor} error={statusError} active={active} />
@@ -276,9 +275,9 @@ export function MonitorPage({ active = true }: { active?: boolean }) {
     <Dialog open={saveOpen} onOpenChange={value => { if (!saving) setSaveOpen(value) }}>
       <DialogContent data-testid="monitor-save-dialog">
         <DialogHeader><DialogTitle>保存本次监测记录</DialogTitle></DialogHeader>
-        <p className="text-xs leading-relaxed text-muted-foreground">保存点击“确认保存”时，本次开始或清空后的全部采样，自动记录开始时间、结束时间和时长；正在进行的监测会继续。</p>
-        <div className="space-y-1.5"><Label htmlFor="monitor-game-name">游戏名称（必填）</Label><Input id="monitor-game-name" data-testid="monitor-game-name" maxLength={100} disabled={saving} autoFocus value={gameName} onChange={event => { setGameName(event.target.value); saveKey.current = crypto.randomUUID() }} placeholder="填写本次监测的游戏名称" /></div>
-        <div className="space-y-1.5"><Label htmlFor="monitor-record-note">备注（选填）</Label><textarea id="monitor-record-note" data-testid="monitor-record-note" maxLength={2000} disabled={saving} value={note} onChange={event => { setNote(event.target.value); saveKey.current = crypto.randomUUID() }} className="min-h-24 w-full rounded-md border border-input bg-background p-2 text-sm" placeholder="例如场景、版本或需要关注的现象" /></div>
+        <p className="text-xs leading-relaxed text-muted-foreground">快照包含当前片段已采集的全部数据。保存期间采样继续。</p>
+        <div className="space-y-1.5"><Label htmlFor="monitor-game-name">游戏名称（必填）</Label><Input id="monitor-game-name" data-testid="monitor-game-name" maxLength={100} disabled={saving} autoFocus value={gameName} onChange={event => { setGameName(event.target.value); saveKey.current = crypto.randomUUID() }} /></div>
+        <div className="space-y-1.5"><Label htmlFor="monitor-record-note">备注（选填）</Label><textarea id="monitor-record-note" data-testid="monitor-record-note" maxLength={2000} disabled={saving} value={note} onChange={event => { setNote(event.target.value); saveKey.current = crypto.randomUUID() }} className="min-h-24 w-full rounded-md border border-input bg-background p-2 text-sm" /></div>
         {saveError && <p role="alert" className="break-words text-sm text-destructive">{saveError}</p>}
         <DialogFooter><Button variant="outline" disabled={saving} onClick={() => setSaveOpen(false)}>取消</Button><Button data-testid="monitor-save-confirm" disabled={saving || !gameName.trim()} onClick={() => void save()}>{saving ? '正在保存…' : '确认保存'}</Button></DialogFooter>
       </DialogContent>

@@ -108,13 +108,5 @@ class VisibilityCalibrationTest {
    task.get(5,TimeUnit.SECONDS);assertFalse(owner.hasExecutionOwner());
   }
  }
- @Test void missingJoinCoordinateUsesOnlyRecognizableNativeGameButton()throws Exception{
-  var parser=javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder();
-  var controls = new VisibilityDevice.NativeControls("fixture_board","fixture_exit");
-  String button="<node package='test.app' class='android.widget.Button' enabled='true' clickable='true' text='加入游戏'/>";
-  var d=parser.parse(new org.xml.sax.InputSource(new java.io.StringReader("<hierarchy><node resource-id='test.app:id/fixture_board'/>"+button+"</hierarchy>")));
-  assertNotNull(VisibilityDevice.nativeJoin(d,"test.app",controls));assertNull(VisibilityDevice.nativeJoin(d,"other.app",controls));
-  d=parser.parse(new org.xml.sax.InputSource(new java.io.StringReader("<hierarchy>"+button+"</hierarchy>")));
-  assertNull(VisibilityDevice.nativeJoin(d,"test.app",controls));
- }
+
 }

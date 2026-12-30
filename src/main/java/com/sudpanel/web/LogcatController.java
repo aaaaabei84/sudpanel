@@ -49,7 +49,7 @@ public class LogcatController {
      * 每秒 1 次时总开销是「devices + logcat」两次，还撑得住；提到每秒 4 次就变成 8 次/秒，
      * 两次 adb 会互相挤，表现为取文变慢、界面一顿一顿。
      *
-     * <p>TTL 取 2 秒：设备拔掉后最迟 2 秒被发现（界面上是一次提示 + 停止轮询，晚 2 秒无所谓），
+     * <p>TTL 取 2 秒：设备拔掉后最迟 2 秒被发现（界面保留已有日志，并等待同设备恢复），
      * 换来 adb 调用从 8 次/秒降到约 4.5 次/秒。
      *
      * <p>缓存必须**连着设备号一起**存：只缓存「上一个是/否在线」的话，换设备时会把前一台的
@@ -79,7 +79,8 @@ public class LogcatController {
      * @param serial 目标设备序列号
      * @param anchor 上次收到的最后一行（原样回传）；首次不传
      */
-    public record TailRequest(String serial, String anchor) {
+    public record TailRequest(String serial, String anchor, String since, List<String> before) {
+        public TailRequest(String serial, String anchor) { this(serial, anchor, null, List.of()); }
     }
 
     /** 清空请求体。 */
@@ -92,9 +93,9 @@ public class LogcatController {
      * <p>返回 {@code {lines, anchor, reset, total, deviceOffline}}：
      * <ul>
      *   <li>{@code reset=true} —— 锚点失效（被环形缓冲挤掉），这 {@code lines} 是**整段**，
-     *       界面必须替换而不是追加；</li>
+     *       界面保留历史，合并已知重叠；</li>
      *   <li>{@code deviceOffline=true} —— 设备不在了。这不是错误，是实时查看的常态
-     *       （拔线、锁屏掉线），界面据此提示并停止轮询，而不是报一条看不懂的异常。</li>
+     *       （拔线、锁屏掉线），同设备监听可等待重连。</li>
      * </ul>
      */
     @PostMapping("/tail")
@@ -121,8 +122,10 @@ public class LogcatController {
         }
 
         // 带上上一轮的锚点：后端据此用 -T 只取增量（否则每轮全量 dump，几秒才刷一次）
-        String dump = adb.logcatTail(serial, tailLines, req.anchor());
-        LogcatTail.Result r = LogcatTail.diff(dump, req.anchor());
+        String dump = req.anchor() == null
+                ? adb.logcatTail(serial, tailLines)
+                : adb.logcatWindow(serial, req.anchor(), req.since());
+        LogcatTail.Result r = LogcatTail.diff(dump, req.anchor(), req.before(), tailLines);
         out.put("lines", r.lines());
         out.put("anchor", r.anchor());
         out.put("reset", r.reset());

@@ -4,9 +4,11 @@
 
 本仓库用于个人作品展示和源码查阅，原创代码保留权利，暂不授予 MIT 或其他开源使用许可。第三方组件仍遵循各自许可，详见文末说明。
 
-当前公开源码版本为 **1.21.08-public.1**，对应 SudPanel 1.21.08。
+当前公开源码版本为 **1.24.05-public.1**，对应 SudPanel 1.24.05。
 
 ## 主要功能
+
+- **Android Demo 自动化**：选择测试套件，按状态筛查执行结果，下载报告并批量管理历史记录。接入条件见 [Demo 指南](tools/android-demo/README.md)。
 
 - **状态上报检查**：支持游戏到 App、App 到游戏两种方向；按测试点过滤日志、检查字段与预期，支持人工触发和配置后的自动点击。
 - **接口测试**：请求编辑、变量与环境、签名、响应体断言、响应提取、顺序执行、前后置脚本、JSON Schema 校验，以及历史结果对比。场景步骤支持复制用例并单独修改断言。性能测试和 UI 显隐各自管理接口模板与环境。
@@ -21,7 +23,7 @@
 
 ```bash
 bash scripts/build.sh
-java -jar target/sud-report-panel-1.21.08-public.1.jar
+java -jar target/sud-report-panel-1.24.05-public.1.jar
 ```
 
 浏览器打开 **http://127.0.0.1:18890**。构建先生成前端资源，再执行后端测试并打包。构建不会复制本机数据库、Android SDK 或业务配置。
@@ -30,14 +32,14 @@ java -jar target/sud-report-panel-1.21.08-public.1.jar
 
 ```bash
 SUDPANEL_DATA_DIR="$PWD/.local-data" SUDPANEL_PORT=18891 \
-  java -jar target/sud-report-panel-1.21.08-public.1.jar
+  java -jar target/sud-report-panel-1.24.05-public.1.jar
 ```
 
 默认禁用 ADB。只查看界面、配置接口用例无需手机；启用设备相关功能时，单独安装 Android SDK Platform Tools，并显式设置路径：
 
 ```bash
 SUDPANEL_ADB_PATH="/path/to/platform-tools/adb" \
-  java -jar target/sud-report-panel-1.21.08-public.1.jar
+  java -jar target/sud-report-panel-1.24.05-public.1.jar
 ```
 
 启用后，界面会定期查询已连接设备。执行测试前需自行配置被测包名、控件定位、账号、地址及鉴权；源码不提供可访问真实业务的配置。控件映射格式见 `config/resource-ids.properties.example`，默认实际文件位置为 `~/.sudpanel-open/config/resource-ids.properties`。
