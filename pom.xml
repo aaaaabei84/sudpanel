@@ -17,6 +17,14 @@
     <name>sud-report-panel</name>
     <description>Local game testing workbench for reports, APIs and Android performance</description>
 
+    <licenses>
+        <license>
+            <name>MIT License</name>
+            <url>https://opensource.org/license/mit/</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
     <properties>
         <java.version>21</java.version>
     </properties>
